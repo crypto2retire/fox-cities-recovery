@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 interface ReviewFormProps {
   contractorId: string;
@@ -11,36 +11,42 @@ interface ReviewFormProps {
 export function ReviewForm({ contractorId, contractorName, onSubmitted }: ReviewFormProps) {
   const [rating, setRating] = useState(0);
   const [hoverRating, setHoverRating] = useState(0);
-  const [authorName, setAuthorName] = useState("");
   const [comment, setComment] = useState("");
   const [jobType, setJobType] = useState("");
-  const [contactEmail, setContactEmail] = useState("");
-  const [contactPhone, setContactPhone] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState(false);
+  const [eligibilityLoading, setEligibilityLoading] = useState(true);
+  const [transactions, setTransactions] = useState<Array<{ id: string; service: string }>>([]);
+  const [quoteRequestId, setQuoteRequestId] = useState("");
+
+  useEffect(() => {
+    fetch(`/api/reviews/eligibility?contractorId=${encodeURIComponent(contractorId)}`)
+      .then((response) => response.json())
+      .then((data) => {
+        const eligible = Array.isArray(data.transactions) ? data.transactions : [];
+        setTransactions(eligible);
+        setQuoteRequestId(eligible[0]?.id ?? "");
+      })
+      .catch(() => setTransactions([]))
+      .finally(() => setEligibilityLoading(false));
+  }, [contractorId]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (rating === 0) { setError("Please select a rating"); return; }
-    if (!authorName.trim()) { setError("Please enter your name"); return; }
     if (!comment.trim()) { setError("Please share your experience"); return; }
-    if (!contactEmail.trim() && !contactPhone.trim()) { setError("Please provide an email or phone number for verification (never shown publicly)"); return; }
+    if (!quoteRequestId) { setError("A confirmed completed transaction is required"); return; }
 
     setSubmitting(true);
     setError("");
 
     const review = {
-      id: `review-${Date.now()}`,
+      quoteRequestId,
       contractorId,
-      authorName: authorName.trim(),
       rating,
       comment: comment.trim(),
-      date: new Date().toISOString().split("T")[0],
       jobType: jobType.trim() || undefined,
-      source: "in-app",
-      contactEmail: contactEmail.trim() || undefined,
-      contactPhone: contactPhone.trim() || undefined,
     };
 
     try {
@@ -53,7 +59,8 @@ export function ReviewForm({ contractorId, contractorName, onSubmitted }: Review
         setSuccess(true);
         onSubmitted();
       } else {
-        setError("Failed to submit. Please try again.");
+        const data = await res.json().catch(() => ({}));
+        setError(data.error || "Failed to submit. Please try again.");
       }
     } catch {
       setError("Network error. Please try again.");
@@ -68,6 +75,21 @@ export function ReviewForm({ contractorId, contractorName, onSubmitted }: Review
         <div className="text-3xl mb-2">✅</div>
         <h3 className="font-bold text-lg text-green-800">Review Submitted!</h3>
         <p className="text-green-700 text-sm mt-1">Thank you for sharing your experience with {contractorName}.</p>
+      </div>
+    );
+  }
+
+  if (eligibilityLoading) {
+    return <div className="bg-white rounded-xl border p-6 text-sm text-gray-500">Checking review eligibility…</div>;
+  }
+
+  if (transactions.length === 0) {
+    return (
+      <div className="bg-blue-50 border border-blue-200 rounded-xl p-6">
+        <h3 className="font-bold text-blue-900">Verified customer reviews only</h3>
+        <p className="text-sm text-blue-800 mt-1">
+          Sign in and complete a quote request with {contractorName}. You can review the business after you select it as hired and the business confirms the work was completed.
+        </p>
       </div>
     );
   }
@@ -104,16 +126,12 @@ export function ReviewForm({ contractorId, contractorName, onSubmitted }: Review
 
       <div className="grid sm:grid-cols-2 gap-4 mb-4">
         <div>
-          <label className="block text-sm font-medium mb-1">Your Name *</label>
-          <input
-            type="text"
-            required
-            value={authorName}
-            onChange={e => setAuthorName(e.target.value)}
-            placeholder="First name and last initial"
-            className="w-full px-3 py-2 border rounded-lg text-sm focus:ring-2 focus:ring-blue-500 outline-none"
-            style={{ fontSize: '16px' }}
-          />
+          <label className="block text-sm font-medium mb-1">Completed job *</label>
+          <select value={quoteRequestId} onChange={e => setQuoteRequestId(e.target.value)} className="w-full px-3 py-2 border rounded-lg text-sm">
+            {transactions.map((transaction) => (
+              <option key={transaction.id} value={transaction.id}>{transaction.service}</option>
+            ))}
+          </select>
         </div>
         <div>
           <label className="block text-sm font-medium mb-1">Job Type</label>
@@ -127,32 +145,6 @@ export function ReviewForm({ contractorId, contractorName, onSubmitted }: Review
           />
         </div>
       </div>
-
-      <div className="grid sm:grid-cols-2 gap-4 mb-4">
-        <div>
-          <label className="block text-sm font-medium mb-1">Email (for verification) *</label>
-          <input
-            type="email"
-            value={contactEmail}
-            onChange={e => setContactEmail(e.target.value)}
-            placeholder="Never shown publicly"
-            className="w-full px-3 py-2 border rounded-lg text-sm focus:ring-2 focus:ring-blue-500 outline-none"
-            style={{ fontSize: '16px' }}
-          />
-        </div>
-        <div>
-          <label className="block text-sm font-medium mb-1">Phone (for verification)</label>
-          <input
-            type="tel"
-            value={contactPhone}
-            onChange={e => setContactPhone(e.target.value)}
-            placeholder="Never shown publicly"
-            className="w-full px-3 py-2 border rounded-lg text-sm focus:ring-2 focus:ring-blue-500 outline-none"
-            style={{ fontSize: '16px' }}
-          />
-        </div>
-      </div>
-      <p className="text-xs text-gray-400 -mt-2 mb-4">Required for verification — never displayed. At least one required. Helps us prevent fake reviews.</p>
 
       <div className="mb-4">
         <label className="block text-sm font-medium mb-1">Your Experience *</label>

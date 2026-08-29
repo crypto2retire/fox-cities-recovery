@@ -40,6 +40,7 @@ interface ContractorRow {
 
 interface ReviewRow {
   id: string;
+  quote_request_id: string | null;
   contractor_id: string;
   author_name: string;
   rating: number;
@@ -116,6 +117,7 @@ export function rowToContractor(row: ContractorRow): Contractor {
 function rowToReview(row: ReviewRow): Review {
   return {
     id: row.id,
+    quoteRequestId: row.quote_request_id ?? undefined,
     contractorId: row.contractor_id,
     authorName: row.author_name,
     rating: row.rating,
@@ -305,15 +307,16 @@ export async function getAllReviews(): Promise<Review[]> {
 export async function addReview(r: Review): Promise<Review> {
   const rows = await query<ReviewRow>(
     `INSERT INTO reviews (
-       id, contractor_id, author_name, rating, comment, date, job_type, source,
+       id, quote_request_id, contractor_id, author_name, rating, comment, date, job_type, source,
        verified, contact_email, contact_phone, flagged, flag_reason,
        business_response, business_response_date
      ) VALUES (
-       $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15
+       $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16
      )
      RETURNING *`,
     [
       r.id,
+      r.quoteRequestId ?? null,
       r.contractorId,
       r.authorName,
       r.rating,

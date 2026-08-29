@@ -98,6 +98,7 @@ export const CATEGORY_LABELS: Record<ContractorCategory, string> = {
 
 export interface Review {
   id: string;
+  quoteRequestId?: string;
   contractorId: string;
   authorName: string;
   rating: number;

@@ -25,6 +25,9 @@ interface QuoteRow {
   consumer_email: string | null;
   consumer_phone: string | null;
   released_to: string | null; // contractor_id the consumer released PII to (JSON array text)
+  hired_contractor_id: string | null;
+  consumer_hired_at: Date | null;
+  business_completed_at: Date | null;
   created_at: Date;
 }
 
@@ -62,6 +65,9 @@ function toQuote(row: QuoteRow, businessIds: string[]): QuoteRequest {
     consumerEmail: row.consumer_email,
     consumerPhone: row.consumer_phone,
     releasedTo: released,
+    hiredContractorId: row.hired_contractor_id,
+    consumerHiredAt: row.consumer_hired_at ? new Date(row.consumer_hired_at).toISOString() : null,
+    businessCompletedAt: row.business_completed_at ? new Date(row.business_completed_at).toISOString() : null,
   };
 }
 
@@ -78,6 +84,9 @@ export interface QuoteRequest {
   consumerEmail?: string | null;
   consumerPhone?: string | null;
   releasedTo: string[];
+  hiredContractorId: string | null;
+  consumerHiredAt: string | null;
+  businessCompletedAt: string | null;
 }
 
 export interface QuoteMessage {
@@ -165,10 +174,68 @@ export async function updateQuoteStatus(id: string, status: QuoteStatus): Promis
   return getQuoteRequest(id);
 }
 
+export async function hireContractor(id: string, contractorId: string): Promise<QuoteRequest | null> {
+  const current = await getQuoteRequest(id);
+  if (!current || !current.businessIds.includes(contractorId)) return null;
+  const released = new Set(current.releasedTo);
+  released.add(contractorId);
+  await query(
+    `UPDATE quote_requests
+        SET status = 'hired', hired_contractor_id = $1, consumer_hired_at = now(),
+            business_completed_at = NULL, released_to = $2
+      WHERE id = $3`,
+    [contractorId, JSON.stringify(Array.from(released)), id],
+  );
+  return getQuoteRequest(id);
+}
+
+export async function confirmQuoteCompleted(id: string, contractorId: string): Promise<QuoteRequest | null> {
+  const current = await getQuoteRequest(id);
+  if (!current || current.hiredContractorId !== contractorId) return null;
+  await query(
+    `UPDATE quote_requests SET status = 'done', business_completed_at = now() WHERE id = $1`,
+    [id],
+  );
+  return getQuoteRequest(id);
+}
+
+export async function getCompletedTransactionsForConsumer(
+  consumerId: string,
+  contractorId?: string,
+): Promise<QuoteRequest[]> {
+  const params: unknown[] = [consumerId];
+  let contractorFilter = '';
+  if (contractorId) {
+    params.push(contractorId);
+    contractorFilter = 'AND hired_contractor_id = $2';
+  }
+  const rows = await query<QuoteRow>(
+    `SELECT * FROM quote_requests
+      WHERE consumer_id = $1
+        AND hired_contractor_id IS NOT NULL
+        AND business_completed_at IS NOT NULL
+        ${contractorFilter}
+        AND NOT EXISTS (
+          SELECT 1 FROM reviews WHERE reviews.quote_request_id = quote_requests.id
+        )
+      ORDER BY business_completed_at DESC`,
+    params,
+  );
+  const out: QuoteRequest[] = [];
+  for (const row of rows) {
+    const businesses = await query<QuoteBusinessRow>(
+      'SELECT contractor_id FROM quote_request_businesses WHERE quote_request_id = $1',
+      [row.id],
+    );
+    out.push(toQuote(row, businesses.map((business) => business.contractor_id)));
+  }
+  return out;
+}
+
 /** Consumer releases their PII to ONE specific business. Idempotent. */
 export async function releasePiiTo(id: string, contractorId: string): Promise<QuoteRequest | null> {
   const current = await getQuoteRequest(id);
-  if (!current) return null;
+  if (!current || !current.businessIds.includes(contractorId)) return null;
   const released = new Set(current.releasedTo);
   released.add(contractorId);
   await query('UPDATE quote_requests SET released_to = $1 WHERE id = $2',

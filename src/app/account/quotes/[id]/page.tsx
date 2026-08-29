@@ -12,6 +12,9 @@ interface Quote {
   businessIds?: string[];
   consumerHandle?: string;
   releasedTo?: string[];
+  hiredContractorId?: string | null;
+  hiredByMe?: boolean;
+  businessCompletedAt?: string | null;
 }
 
 interface Message {
@@ -30,14 +33,6 @@ const STATUS_LABELS: Record<string, string> = {
   done: "Completed",
 };
 
-const NEXT_STATUS: Record<string, string | null> = {
-  requested: "quoted",
-  quoted: "hired",
-  hired: "scheduled",
-  scheduled: "done",
-  done: null,
-};
-
 export default function QuoteDetailPage() {
   const { id } = useParams<{ id: string }>();
   const [quote, setQuote] = useState<Quote | null>(null);
@@ -46,6 +41,8 @@ export default function QuoteDetailPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [actor, setActor] = useState<"consumer" | "business" | null>(null);
+  const [businessNames, setBusinessNames] = useState<Record<string, string>>({});
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const load = () => {
@@ -57,6 +54,15 @@ export default function QuoteDetailPage() {
       .then((d) => {
         setQuote(d.quote);
         setMessages(d.messages ?? []);
+        setActor(d.actor ?? null);
+        if (d.actor === "consumer" && Array.isArray(d.quote?.businessIds)) {
+          fetch("/api/contractors")
+            .then((response) => response.json())
+            .then((contractors) => setBusinessNames(Object.fromEntries(
+              contractors.map((contractor: { id: string; name: string }) => [contractor.id, contractor.name]),
+            )))
+            .catch(() => setBusinessNames({}));
+        }
         setLoading(false);
       })
       .catch((e) => {
@@ -88,15 +94,15 @@ export default function QuoteDetailPage() {
     load();
   };
 
-  const advance = async () => {
-    if (!quote) return;
-    const next = NEXT_STATUS[quote.status];
-    if (!next) return;
+  const setStatus = async (status: string, contractorId?: string) => {
+    if (!quote || busy) return;
+    setBusy(true);
     await fetch(`/api/quotes/${id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status: next }),
+      body: JSON.stringify({ status, contractorId }),
     });
+    setBusy(false);
     load();
   };
 
@@ -118,9 +124,31 @@ export default function QuoteDetailPage() {
             {STATUS_LABELS[quote.status] || quote.status}
           </span>
         </div>
-        {NEXT_STATUS[quote.status] && (
-          <button onClick={advance} className="btn-primary text-sm mt-3">
-            Mark as {STATUS_LABELS[NEXT_STATUS[quote.status]!]?.toLowerCase()} →
+        {actor === "business" && quote.status === "requested" && (
+          <button onClick={() => setStatus("quoted")} disabled={busy} className="btn-primary text-sm mt-3">
+            Mark quote as provided
+          </button>
+        )}
+        {actor === "consumer" && quote.status === "quoted" && !quote.hiredContractorId && (
+          <div className="mt-4">
+            <p className="text-sm font-semibold mb-2">Which business did you hire?</p>
+            <div className="flex flex-wrap gap-2">
+              {quote.businessIds?.map((contractorId) => (
+                <button key={contractorId} onClick={() => setStatus("hired", contractorId)} disabled={busy} className="btn-primary text-sm">
+                  Hire {businessNames[contractorId] || contractorId}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+        {actor === "business" && quote.hiredByMe && quote.status === "hired" && (
+          <button onClick={() => setStatus("scheduled")} disabled={busy} className="btn-primary text-sm mt-3">
+            Mark work as scheduled
+          </button>
+        )}
+        {actor === "business" && quote.hiredByMe && quote.status === "scheduled" && (
+          <button onClick={() => setStatus("done")} disabled={busy} className="btn-primary text-sm mt-3">
+            Confirm work completed
           </button>
         )}
       </div>

@@ -49,7 +49,7 @@ export function ReviewsSection({
                 <div className="flex items-center justify-between mb-2">
                   <div className="flex items-center gap-2">
                     <span className="font-semibold">{review.authorName}</span>
-                    {review.source === 'in-app' && (
+                    {review.source === 'in-app' && review.verified === true && (
                       <span className="badge-verified !px-2 !py-0.5">
                         Verified Customer
                       </span>

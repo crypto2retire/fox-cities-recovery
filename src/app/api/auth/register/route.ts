@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
 import { createAccount, getAccountByEmail, createAccountToken } from '@/lib/accounts';
 import { rateLimit } from '@/lib/rate-limit';
+import { publicRegistrationListingId } from '@/lib/access-control';
 
 export const dynamic = 'force-dynamic';
 
@@ -40,7 +41,8 @@ export async function POST(request: NextRequest) {
       email,
       password,
       name: name || email.split('@')[0],
-      listingId: role === 'business' ? body?.listingId ?? null : null,
+      // Listing ownership requires a separate verified claim/admin process.
+      listingId: publicRegistrationListingId(role, body?.listingId),
     });
 
     const token = createAccountToken(account.id, account.role);

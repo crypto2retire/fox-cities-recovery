@@ -53,6 +53,24 @@ interface Outcome {
 
 type Status = "idle" | "running" | "done";
 
+async function fetchVerificationQueues() {
+  const [unverifiedResponse, reviewResponse] = await Promise.all([
+    fetch("/api/verify"),
+    fetch("/api/verify/manual"),
+  ]);
+  if (!unverifiedResponse.ok || !reviewResponse.ok) {
+    throw new Error("Could not load verification queues.");
+  }
+  const [unverifiedData, reviewData] = await Promise.all([
+    unverifiedResponse.json(),
+    reviewResponse.json(),
+  ]);
+  return {
+    unverified: unverifiedData.unverified ?? [],
+    queue: reviewData.queue ?? [],
+  };
+}
+
 export default function AdminVerifyPage() {
   const [unverified, setUnverified] = useState<UnverifiedItem[]>([]);
   const [queue, setQueue] = useState<ReviewItem[]>([]);
@@ -63,20 +81,27 @@ export default function AdminVerifyPage() {
 
   const refresh = useCallback(async () => {
     try {
-      const [u, q] = await Promise.all([
-        fetch("/api/verify").then((r) => r.json()),
-        fetch("/api/verify/manual").then((r) => r.json()),
-      ]);
-      setUnverified(u.unverified ?? []);
-      setQueue(q.queue ?? []);
+      const data = await fetchVerificationQueues();
+      setUnverified(data.unverified);
+      setQueue(data.queue);
     } catch {
       setError("Could not load verification queues.");
     }
   }, []);
 
   useEffect(() => {
-    refresh();
-  }, [refresh]);
+    let cancelled = false;
+    fetchVerificationQueues()
+      .then((data) => {
+        if (cancelled) return;
+        setUnverified(data.unverified);
+        setQueue(data.queue);
+      })
+      .catch(() => {
+        if (!cancelled) setError("Could not load verification queues.");
+      });
+    return () => { cancelled = true; };
+  }, []);
 
   const runVerification = async () => {
     setStatus("running");

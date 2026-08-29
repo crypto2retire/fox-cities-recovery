@@ -58,15 +58,29 @@ export default function PrivacyPage() {
             privately, is <strong>never shown publicly</strong>, and is never shared or sold.
           </p>
         </div>
+
+        <div className="bg-white rounded-xl shadow-sm border p-5 mt-4">
+          <h3 className="font-semibold mb-1">When you create an account or request quotes</h3>
+          <ul className="text-gray-600 text-sm space-y-1 mb-3">
+            <li>• Your account name and email address</li>
+            <li>• Your password, stored as a one-way password hash</li>
+            <li>• Your project description and the businesses you selected</li>
+            <li>• Contact details you provide for the project</li>
+            <li>• Messages, hiring selection, and job-status confirmations</li>
+          </ul>
+          <p className="text-xs text-gray-400">
+            Project contact information stays private until you explicitly select a business to receive it.
+            Quote requests are limited to businesses you choose.
+          </p>
+        </div>
       </section>
 
       {/* What we do with it */}
       <section className="mb-10">
         <h2 className="text-xl font-bold mb-3">What we do with your data</h2>
         <p className="text-gray-700 mb-3">
-          Your review contact information is used for exactly one purpose: to verify that a review
-          came from a real customer. It is not used for marketing, advertising, or profiling, and it
-          is not combined with any other data about you.
+          Reviews are accepted only from signed-in customers whose transaction was confirmed complete
+          by the hired business. The transaction link is used to establish eligibility and is not shown publicly.
         </p>
         <p className="text-gray-700">
           We do not process payments, so we never see or store payment card details.
@@ -95,9 +109,9 @@ export default function PrivacyPage() {
       <section className="mb-10">
         <h2 className="text-xl font-bold mb-3">Cookies</h2>
         <p className="text-gray-700">
-          The only cookie this site sets is a secure session cookie for the site administrator —
-          the person who manages the business listings. If you are not logging into the admin panel,
-          you receive <strong>no cookies at all</strong>.
+          Browsing the public directory does not require a cookie. When a consumer, business, or administrator
+          signs in, the site sets a secure, HTTP-only session cookie so the account stays authenticated.
+          Account sessions can last up to seven days and are cleared when you log out.
         </p>
       </section>
 

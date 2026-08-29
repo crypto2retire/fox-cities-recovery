@@ -1,5 +1,4 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { cookies } from 'next/headers';
 import { verifyAccountToken, accountCookieFromHeader } from '@/lib/accounts';
 import {
   createQuoteRequest,
@@ -58,6 +57,9 @@ export async function GET(request: NextRequest) {
   if (session.role === 'business') {
     const { getAccountById } = await import('@/lib/accounts');
     const account = await getAccountById(session.accountId);
+    if (account?.verificationStatus !== 'verified') {
+      return NextResponse.json({ error: 'This business listing claim is not verified.' }, { status: 403 });
+    }
     if (!account?.listingId) {
       return NextResponse.json({ error: 'This business account has no linked listing.' }, { status: 400 });
     }

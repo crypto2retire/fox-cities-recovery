@@ -30,6 +30,7 @@ export function checkForFraud(
   existingReviewsForContractor: Review[],
   allContractors: { id: string; name: string }[],
 ): FraudCheckResult {
+  void allContractors;
   const reasons: string[] = [];
 
   // 1. Check for disposable email
@@ -81,7 +82,10 @@ export function checkForFraud(
  * Strip private fields before returning reviews to public.
  */
 export function sanitizeReview(review: Review): Review {
-  const { contactEmail, contactPhone, ...safe } = review;
+  const { contactEmail, contactPhone, quoteRequestId, ...safe } = review;
+  void contactEmail;
+  void contactPhone;
+  void quoteRequestId;
   return safe as Review;
 }
 

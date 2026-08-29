@@ -1,19 +1,32 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { verifyAccountToken, accountCookieFromHeader } from '@/lib/accounts';
+import { verifyAccountToken, accountCookieFromHeader, getAccountById } from '@/lib/accounts';
 import {
   getQuoteRequest,
   getQuoteMessages,
   addQuoteMessage,
   updateQuoteStatus,
   releasePiiTo,
+  hireContractor,
+  confirmQuoteCompleted,
 } from '@/lib/quotes';
+import { canReleasePiiTo, quoteActor } from '@/lib/access-control';
 
 export const dynamic = 'force-dynamic';
 
 async function currentAccount(req: NextRequest) {
   const token = accountCookieFromHeader(req.headers.get('cookie'));
   if (!token) return null;
-  return verifyAccountToken(token);
+  const session = verifyAccountToken(token);
+  if (!session) return null;
+  const account = await getAccountById(session.accountId);
+  return account
+    ? {
+        accountId: account.id,
+        role: account.role,
+        listingId: account.listingId,
+        verificationStatus: account.verificationStatus,
+      }
+    : null;
 }
 
 // GET — quote detail + messages for the current account (consumer owner or involved business).
@@ -28,13 +41,34 @@ export async function GET(
   const quote = await getQuoteRequest(id);
   if (!quote) return NextResponse.json({ error: 'Not found' }, { status: 404 });
 
-  const authorized = quote.consumerId === session.accountId;
-  if (!authorized) {
+  const actor = quoteActor(session, quote);
+  if (!actor) {
     return NextResponse.json({ error: 'Not authorized' }, { status: 403 });
   }
 
-  const messages = await getQuoteMessages(id);
-  return NextResponse.json({ quote, messages });
+  const allMessages = await getQuoteMessages(id);
+  const messages = actor.kind === 'consumer'
+    ? allMessages
+    : allMessages.filter(
+        (message) => message.senderRole === 'consumer' || message.senderContractorId === actor.contractorId,
+      );
+  const safeQuote = actor.kind === 'consumer'
+    ? quote
+    : {
+        id: quote.id,
+        service: quote.service,
+        description: quote.description,
+        status: quote.status,
+        consumerHandle: quote.consumerHandle,
+        createdAt: quote.createdAt,
+        releasedToMe: quote.releasedTo.includes(actor.contractorId),
+        hiredByMe: quote.hiredContractorId === actor.contractorId,
+        businessCompletedAt: quote.businessCompletedAt,
+        consumer: quote.releasedTo.includes(actor.contractorId)
+          ? { name: quote.consumerName, email: quote.consumerEmail, phone: quote.consumerPhone }
+          : null,
+      };
+  return NextResponse.json({ quote: safeQuote, messages, actor: actor.kind });
 }
 
 // POST — send a message in this thread.
@@ -53,17 +87,18 @@ export async function POST(
   const quote = await getQuoteRequest(id);
   if (!quote) return NextResponse.json({ error: 'Not found' }, { status: 404 });
 
-  const isConsumer = quote.consumerId === session.accountId;
+  const actor = quoteActor(session, quote);
+  if (!actor) return NextResponse.json({ error: 'Not authorized' }, { status: 403 });
   const msg = await addQuoteMessage({
     quoteRequestId: id,
-    senderRole: isConsumer ? 'consumer' : 'business',
-    senderContractorId: isConsumer ? null : body?.contractorId ?? null,
+    senderRole: actor.kind,
+    senderContractorId: actor.contractorId,
     body: text.slice(0, 4000),
   });
   return NextResponse.json(msg, { status: 201 });
 }
 
-// PATCH — update status (business: mark quoted/hired/done; consumer: nothing yet).
+// PATCH — consumer chooses who was hired; the hired business confirms completion.
 export async function PATCH(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
@@ -73,20 +108,34 @@ export async function PATCH(
 
   const { id } = await params;
   const body = await request.json();
-  const status = body?.status;
-  const allowed = ['requested', 'quoted', 'hired', 'scheduled', 'done'];
-  if (!allowed.includes(status)) {
-    return NextResponse.json({ error: `Invalid status. One of: ${allowed.join(', ')}` }, { status: 400 });
-  }
-
   const quote = await getQuoteRequest(id);
   if (!quote) return NextResponse.json({ error: 'Not found' }, { status: 404 });
-  if (quote.consumerId !== session.accountId) {
-    return NextResponse.json({ error: 'Not authorized' }, { status: 403 });
+  const actor = quoteActor(session, quote);
+  if (!actor) return NextResponse.json({ error: 'Not authorized' }, { status: 403 });
+
+  const status = body?.status;
+  if (status === 'hired' && actor.kind === 'consumer') {
+    const contractorId = String(body?.contractorId ?? '');
+    if (!canReleasePiiTo(quote, contractorId)) {
+      return NextResponse.json({ error: 'Choose one of the businesses on this request.' }, { status: 400 });
+    }
+    const updated = await hireContractor(id, contractorId);
+    return NextResponse.json(updated);
   }
 
-  const updated = await updateQuoteStatus(id, status);
-  return NextResponse.json(updated);
+  if (status === 'quoted' && actor.kind === 'business') {
+    return NextResponse.json(await updateQuoteStatus(id, 'quoted'));
+  }
+
+  if (status === 'scheduled' && actor.kind === 'business' && quote.hiredContractorId === actor.contractorId) {
+    return NextResponse.json(await updateQuoteStatus(id, 'scheduled'));
+  }
+
+  if (status === 'done' && actor.kind === 'business' && quote.hiredContractorId === actor.contractorId) {
+    return NextResponse.json(await confirmQuoteCompleted(id, actor.contractorId));
+  }
+
+  return NextResponse.json({ error: 'This account cannot make that status change.' }, { status: 403 });
 }
 
 // POST /release — consumer releases their PII to a specific business.
@@ -106,6 +155,9 @@ export async function PUT(
   if (!quote) return NextResponse.json({ error: 'Not found' }, { status: 404 });
   if (quote.consumerId !== session.accountId) {
     return NextResponse.json({ error: 'Not authorized' }, { status: 403 });
+  }
+  if (!canReleasePiiTo(quote, contractorId)) {
+    return NextResponse.json({ error: 'PII can only be released to a selected business.' }, { status: 400 });
   }
 
   const updated = await releasePiiTo(id, contractorId);

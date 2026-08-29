@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { CATEGORY_LABELS, OWNERSHIP_LABELS } from "@/lib/types";
 import type { Contractor, ContractorCategory, OwnershipType } from "@/lib/types";
@@ -70,7 +70,9 @@ export default function NewContractorPage() {
     }
   };
 
-  const update = (field: string, value: any) => setForm(prev => ({ ...prev, [field]: value }));
+  const update = <K extends keyof typeof form>(field: K, value: (typeof form)[K]) => {
+    setForm(prev => ({ ...prev, [field]: value }));
+  };
 
   return (
     <div className="max-w-2xl mx-auto px-4 py-8">
@@ -85,7 +87,7 @@ export default function NewContractorPage() {
           </div>
           <div>
             <label className="block text-sm font-medium mb-1">Category *</label>
-            <select required value={form.category} onChange={e => update("category", e.target.value)} className="w-full px-3 py-2 border rounded-lg text-sm bg-white focus:ring-2 focus:ring-blue-500 outline-none">
+            <select required value={form.category} onChange={e => update("category", e.target.value as ContractorCategory)} className="w-full px-3 py-2 border rounded-lg text-sm bg-white focus:ring-2 focus:ring-blue-500 outline-none">
               {(Object.entries(CATEGORY_LABELS) as [ContractorCategory, string][]).map(([k, v]) => (
                 <option key={k} value={k}>{v}</option>
               ))}
@@ -144,7 +146,7 @@ export default function NewContractorPage() {
         <div className="grid sm:grid-cols-2 gap-4">
           <div>
             <label className="block text-sm font-medium mb-1">Ownership Type *</label>
-            <select required value={form.ownershipType} onChange={e => update("ownershipType", e.target.value)} className="w-full px-3 py-2 border rounded-lg text-sm bg-white focus:ring-2 focus:ring-blue-500 outline-none">
+            <select required value={form.ownershipType} onChange={e => update("ownershipType", e.target.value as OwnershipType)} className="w-full px-3 py-2 border rounded-lg text-sm bg-white focus:ring-2 focus:ring-blue-500 outline-none">
               {(Object.entries(OWNERSHIP_LABELS) as [OwnershipType, string][]).map(([k, v]) => (
                 <option key={k} value={k}>{v}</option>
               ))}
