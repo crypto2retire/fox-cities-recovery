@@ -46,16 +46,16 @@ export default function PrivacyPage() {
         </div>
 
         <div className="bg-white rounded-xl shadow-sm border p-5">
-          <h3 className="font-semibold mb-1">When you leave a review</h3>
+          <h3 className="font-semibold mb-1">When you leave a verified review</h3>
           <ul className="text-gray-600 text-sm space-y-1 mb-3">
-            <li>• Your name (written however you choose)</li>
+            <li>• The display name from your signed-in account</li>
             <li>• Your star rating and written review</li>
             <li>• An optional job type (e.g. &quot;roof replacement&quot;)</li>
-            <li>• An email address or phone number, used only to verify the review is real</li>
+            <li>• The completed quote transaction used to confirm review eligibility</li>
           </ul>
           <p className="text-xs text-gray-400">
-            We ask for a contact method to prevent fake and spam reviews. This contact info is stored
-            privately, is <strong>never shown publicly</strong>, and is never shared or sold.
+            The transaction link is stored privately and is <strong>never shown publicly</strong>.
+            We do not collect a separate email address or phone number when you submit a review.
           </p>
         </div>
 
