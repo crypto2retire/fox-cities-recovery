@@ -5,6 +5,10 @@ import {
   normalizeClaimContact,
   type ClaimResearchResult,
 } from '../src/lib/business-claim-policy';
+import { mock } from 'node:test';
+import { researchBusinessClaim } from '../src/lib/business-claim-research';
+import { chat, chatJson, parseChatJson, type ChatOptions, type ChatResult } from '../src/lib/llm';
+import type { Contractor } from '../src/lib/types';
 
 let pass = 0;
 let fail = 0;
@@ -86,5 +90,130 @@ check(
   'IPv6-literal evidence source escalates',
 );
 
-console.log(`\n=== CLAIM POLICY: ${pass} passed, ${fail} failed ===`);
-process.exit(fail === 0 ? 0 : 1);
+async function testGroundedResearch() {
+  // Fictional fixtures: no provider calls or real business evidence.
+  const contractor: Contractor = {
+    id: 'claim-research-fixture', name: 'Example Roofing', category: 'roofing',
+    phone: '', address: '', city: 'Testville', website: 'https://example.com',
+    yearEstablished: null, verified: false, description: '', services: [],
+    insuranceVerified: false, rating: null, reviewCount: null, ownershipType: 'unknown',
+  };
+  const highCitedResearch = { ...highCited, questions: [] };
+  const grounded = (value: unknown): ChatResult => ({
+    text: JSON.stringify(value),
+    citations: [{ url: 'https://example.com/contact', title: 'Contact' }],
+    toolCalls: [],
+  });
+  let request: ChatOptions | undefined;
+  const decision = await researchBusinessClaim(contractor, async (options) => {
+    request = options;
+    return grounded(highCitedResearch);
+  });
+  check(decision.status === 'challenge_pending', 'grounded high-confidence result advances');
+  check(request?.useSearch === true && request.json === true && request.temperature === 0,
+    'research requests deterministic JSON with Google Search grounding');
+  check(request?.model === (process.env.GEMINI_CLAIM_MODEL || process.env.GEMINI_SCAN_MODEL || 'gemini-3.5-flash-lite'),
+    'research uses the claim or scan model override');
+
+  const parsed = parseChatJson<{ confidence: string }>({
+    ...grounded(highCitedResearch), text: 'Answer:\n```json\n' + JSON.stringify(highCitedResearch) + '\n```',
+  });
+  check(parsed.value.confidence === 'high' && parsed.citations[0]?.url === 'https://example.com/contact',
+    'JSON parsing preserves provider grounding metadata');
+  check(parseChatJson({ text: '{}', toolCalls: [] }).citations.length === 0,
+    'JSON parsing defaults absent grounding metadata to empty');
+
+  const originalFetch = globalThis.fetch;
+  const originalProvider = process.env.LLM_PROVIDER;
+  const originalKey = process.env.GEMINI_API_KEY;
+  try {
+    process.env.LLM_PROVIDER = 'gemini';
+    process.env.GEMINI_API_KEY = 'fake-test-key';
+    globalThis.fetch = async () => new Response(JSON.stringify({ candidates: [{
+      content: { parts: [{ text: '```json\n{"exists":true}\n```' }] },
+      groundingMetadata: { groundingChunks: [{ web: { uri: 'https://example.com/contact', title: 'Contact' } }] },
+    }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+    const options: ChatOptions = { messages: [{ role: 'user', content: 'Fictional fixture' }], useSearch: true };
+    check((await chatJson<{ exists: boolean }>(options)).exists === true,
+      'existing chatJson callers still receive only the parsed value');
+    check(parseChatJson(await chat(options)).citations[0]?.url === 'https://example.com/contact',
+      'provider grounding chunks survive chat and JSON parsing');
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalProvider === undefined) delete process.env.LLM_PROVIDER;
+    else process.env.LLM_PROVIDER = originalProvider;
+    if (originalKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = originalKey;
+  }
+
+  const malformedResults: [string, unknown][] = [
+    ['null result', null], ['array result', []],
+    ['missing confidence', { ...highCitedResearch, confidence: undefined }],
+    ['unsupported confidence', { ...highCitedResearch, confidence: 'certain' }],
+    ['missing conflicts', { ...highCitedResearch, conflicts: undefined }],
+    ['non-string conflict', { ...highCitedResearch, conflicts: [false] }],
+    ['missing questions', { ...highCitedResearch, questions: undefined }],
+    ['non-string question', { ...highCitedResearch, questions: [5] }],
+    ['missing contacts', { ...highCitedResearch, contacts: undefined }],
+    ['null contact', { ...highCitedResearch, contacts: [null] }],
+  ];
+  for (const [field, value] of Object.entries({
+    type: 'fax', value: 'not-an-email', sourceType: 'directory', sourceUrl: 'not a URL',
+    official: 'true', active: 'true',
+  })) {
+    malformedResults.push([`invalid contact ${field}`, {
+      ...highCitedResearch, contacts: [{ ...highCited.contacts[0], [field]: value }],
+    }]);
+  }
+  for (const [label, result] of malformedResults) {
+    check((await researchBusinessClaim(contractor, async () => grounded(result))).status === 'needs_review',
+      `${label} maps to review`);
+  }
+  for (const [label, result] of [
+    ['low confidence', { ...highCitedResearch, confidence: 'low' }],
+    ['conflicting evidence', { ...highCitedResearch, conflicts: ['Business identity differs'] }],
+    ['unresolved question', { ...highCitedResearch, questions: ['Which location owns this page?'] }],
+    ['empty contacts', { ...highCitedResearch, contacts: [] }],
+  ] as const) {
+    check((await researchBusinessClaim(contractor, async () => grounded(result))).status === 'needs_review',
+      `${label} maps to review`);
+  }
+  const invalidEnvelopes: [string, ChatResult][] = [
+    ['invalid JSON', { ...grounded(highCitedResearch), text: '{invalid}' }],
+    ['missing citations', { ...grounded(highCitedResearch), citations: undefined }],
+    ['empty citations', { ...grounded(highCitedResearch), citations: [] }],
+    ['uncited source', { ...grounded(highCitedResearch), citations: [{ url: 'https://other.example/contact', title: 'Other' }] }],
+    ['malformed citation', { ...grounded(highCitedResearch), citations: [{ url: 'invalid', title: 'Contact' }] }],
+    ['forged JSON citations', { text: JSON.stringify({ ...highCitedResearch, citations: grounded(highCitedResearch).citations }), toolCalls: [] }],
+  ];
+  for (const [label, envelope] of invalidEnvelopes) {
+    check((await researchBusinessClaim(contractor, async () => envelope)).status === 'needs_review',
+      `${label} maps to review`);
+  }
+  check((await researchBusinessClaim(contractor, async () => { throw new Error('Provider unavailable'); })).status === 'needs_review',
+    'provider error maps to review');
+  check((await researchBusinessClaim(contractor, async () => { throw new DOMException('Timed out', 'TimeoutError'); })).status === 'needs_review',
+    'provider timeout maps to review');
+
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    let finished = false;
+    const pending = researchBusinessClaim(contractor, async () => new Promise<ChatResult>(() => {}))
+      .then((result) => { finished = true; return result; });
+    mock.timers.tick(59_999);
+    await Promise.resolve();
+    check(!finished, 'pending research remains open before the deadline');
+    mock.timers.tick(1);
+    check((await pending).status === 'needs_review', 'hung research maps to review at the 60-second deadline');
+  } finally {
+    mock.timers.reset();
+  }
+}
+
+testGroundedResearch().then(() => {
+  console.log(`\n=== CLAIM POLICY: ${pass} passed, ${fail} failed ===`);
+  process.exit(fail === 0 ? 0 : 1);
+}).catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

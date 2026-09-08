@@ -258,16 +258,18 @@ export async function chat(opts: ChatOptions): Promise<ChatResult> {
   return result;
 }
 
-/** Convenience: chat and parse a JSON object from the response text. */
-export async function chatJson<T = unknown>(opts: ChatOptions): Promise<T> {
-  const r = await chat(opts);
-  const cleaned = r.text.replace(/```json/gi, '').replace(/```/g, '').trim();
+/** Parse structured text without dropping provider-supplied grounding evidence. */
+export function parseChatJson<T>(result: ChatResult): { value: T; citations: NonNullable<ChatResult['citations']> } {
+  const cleaned = result.text.replace(/```json/gi, '').replace(/```/g, '').trim();
   const start = cleaned.indexOf('{');
   const end = cleaned.lastIndexOf('}');
-  if (start === -1 || end === -1) {
-    throw new Error('LLM did not return a JSON object.');
-  }
-  return JSON.parse(cleaned.slice(start, end + 1)) as T;
+  if (start < 0 || end < start) throw new Error('LLM did not return a JSON object.');
+  return { value: JSON.parse(cleaned.slice(start, end + 1)) as T, citations: result.citations ?? [] };
+}
+
+/** Convenience: chat and parse a JSON object from the response text. */
+export async function chatJson<T = unknown>(opts: ChatOptions): Promise<T> {
+  return parseChatJson<T>(await chat(opts)).value;
 }
 
 export { provider };
