@@ -30,6 +30,8 @@ check(
   policy.publicRegistrationListingId('business', 'contractor_a') === null,
   'public registration cannot attach a business listing',
 );
+const challengeRequest = { evidenceId: 'evidence_1' };
+check(!('destination' in challengeRequest), 'challenge request accepts evidence id, not destination');
 check(policy.quoteActor(consumer, quote)?.kind === 'consumer', 'quote owner can access the thread');
 check(
   policy.quoteActor(selectedBusiness, quote)?.contractorId === 'contractor_a',

@@ -18,6 +18,7 @@
     "test:search": "tsx scripts/test-search.ts",
     "test:verify": "tsx scripts/test-verify.ts",
     "test:security": "tsx scripts/test-security-boundaries.ts",
+    "test:claim-policy": "tsx scripts/test-business-claim-policy.ts",
     "test:claims": "tsx scripts/test-business-claims.ts",
     "test:claims:upgrade": "tsx scripts/test-business-claims-upgrade.ts",
     "scan:market": "tsx scripts/scan-market.ts"
