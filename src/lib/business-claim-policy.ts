@@ -9,6 +9,7 @@ export interface ClaimResearchContact {
   value: string;
   sourceType: string;
   sourceUrl: string;
+  sourceTitle?: string;
   official: boolean;
   active?: boolean;
 }
@@ -25,6 +26,21 @@ export interface GroundingCitation {
 
 export interface ClaimResearchDecision {
   status: 'challenge_pending' | 'needs_review';
+  confidence: ClaimResearchConfidence;
+  summary: string;
+  model: string;
+  questions: string[];
+  conflicts: string[];
+  citations: { url: string; title: string }[];
+  contacts: ClaimResearchCandidate[];
+}
+
+/** Private research output for persistence; never a claimant-facing projection. */
+export interface ClaimResearchCandidate extends ClaimResearchContact {
+  sourceTitle: string;
+  active: boolean;
+  isEligible: boolean;
+  eligibilityReason: string;
 }
 
 export function normalizeClaimContact(type: ClaimContactType, value: string): string {
@@ -81,7 +97,7 @@ function safeHttpsHostname(value: string): string | null {
   }
 }
 
-function sameSource(left: string, right: string): boolean {
+export function matchesClaimGroundingSource(left: string, right: string): boolean {
   const leftHostname = safeHttpsHostname(left);
   const rightHostname = safeHttpsHostname(right);
   return leftHostname !== null && leftHostname === rightHostname;
@@ -90,7 +106,7 @@ function sameSource(left: string, right: string): boolean {
 export function decideClaimResearch(
   result: ClaimResearchResult,
   groundingCitations: GroundingCitation[],
-): ClaimResearchDecision {
+): Pick<ClaimResearchDecision, 'status'> {
   const eligible =
     result.confidence === 'high' &&
     result.conflicts.length === 0 &&
@@ -98,7 +114,7 @@ export function decideClaimResearch(
       contact.official === true &&
       ['website', 'facebook', 'instagram'].includes(contact.sourceType) &&
       (contact.sourceType === 'website' || contact.active === true) &&
-      groundingCitations.some((citation) => sameSource(citation.url, contact.sourceUrl)),
+      groundingCitations.some((citation) => matchesClaimGroundingSource(citation.url, contact.sourceUrl)),
     );
 
   return { status: eligible ? 'challenge_pending' : 'needs_review' };

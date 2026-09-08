@@ -98,7 +98,7 @@ async function testGroundedResearch() {
     yearEstablished: null, verified: false, description: '', services: [],
     insuranceVerified: false, rating: null, reviewCount: null, ownershipType: 'unknown',
   };
-  const highCitedResearch = { ...highCited, questions: [] };
+  const highCitedResearch = { ...highCited, summary: 'Official website publishes the business email.', questions: [] };
   const grounded = (value: unknown): ChatResult => ({
     text: JSON.stringify(value),
     citations: [{ url: 'https://example.com/contact', title: 'Contact' }],
@@ -114,6 +114,44 @@ async function testGroundedResearch() {
     'research requests deterministic JSON with Google Search grounding');
   check(request?.model === (process.env.GEMINI_CLAIM_MODEL || process.env.GEMINI_SCAN_MODEL || 'gemini-3.5-flash-lite'),
     'research uses the claim or scan model override');
+  check(decision.confidence === 'high' && decision.summary === 'Official website publishes the business email.' &&
+    decision.model === request?.model, 'research confidence summary and actual requested model survive');
+  check(decision.citations?.[0]?.url === 'https://example.com/contact' && decision.citations?.[0]?.title === 'Contact',
+    'provider citations survive in the persistence result');
+  check(decision.contacts?.[0]?.type === 'email' && decision.contacts[0].value === 'office@example.com' &&
+    decision.contacts[0].sourceType === 'website' && decision.contacts[0].sourceUrl === 'https://example.com/contact' &&
+    decision.contacts[0].sourceTitle === 'Contact' && decision.contacts[0].official === true &&
+    decision.contacts[0].active === true && decision.contacts[0].isEligible === true &&
+    typeof decision.contacts[0].eligibilityReason === 'string' && decision.contacts[0].eligibilityReason.length > 0,
+    'validated contact candidate retains source contact flags and eligibility metadata');
+
+  const uncertain = await researchBusinessClaim(contractor, async () => grounded({
+    ...highCitedResearch, questions: ['Which location owns this page?'], conflicts: ['Phone differs across sources'],
+  }));
+  check(uncertain.status === 'needs_review' && uncertain.questions?.[0] === 'Which location owns this page?' &&
+    uncertain.conflicts?.[0] === 'Phone differs across sources' && uncertain.contacts?.[0]?.isEligible === false,
+    'admin questions and conflicts survive while all candidates remain ineligible');
+  for (const label of ['missing', 'forged'] as const) {
+    const ungrounded = await researchBusinessClaim(contractor, async () => ({
+      text: JSON.stringify({ ...highCitedResearch, ...(label === 'forged' ? { citations: grounded(highCitedResearch).citations } : {}) }),
+      toolCalls: [],
+    }));
+    check(ungrounded.status === 'needs_review' && ungrounded.contacts?.[0]?.isEligible === false &&
+      ungrounded.citations?.length === 0 && ungrounded.summary === highCitedResearch.summary,
+      `${label} provider citations retain review metadata without eligible candidates`);
+  }
+  const mixed = await researchBusinessClaim(contractor, async () => grounded({
+    ...highCitedResearch, contacts: [highCited.contacts[0], {
+      ...highCited.contacts[0], sourceUrl: 'https://uncited.example/contact', isEligible: true, eligibilityReason: 'approved',
+    }],
+  }));
+  check(mixed.status === 'challenge_pending' && mixed.contacts?.[0]?.isEligible === true && mixed.contacts?.[1]?.isEligible === false,
+    'one grounded contact cannot make an unrelated candidate eligible');
+  const failed = await researchBusinessClaim(contractor, async () => { throw new Error('provider secret payload'); });
+  check(failed.status === 'needs_review' && failed.confidence === 'low' && failed.contacts?.length === 0 &&
+    failed.citations?.length === 0 && Array.isArray(failed.questions) && Array.isArray(failed.conflicts) &&
+    typeof failed.summary === 'string' && !JSON.stringify(failed).includes('provider secret payload'),
+    'provider failure returns complete safe persistence defaults without error payload');
 
   const parsed = parseChatJson<{ confidence: string }>({
     ...grounded(highCitedResearch), text: 'Answer:\n```json\n' + JSON.stringify(highCitedResearch) + '\n```',
@@ -148,6 +186,8 @@ async function testGroundedResearch() {
 
   const malformedResults: [string, unknown][] = [
     ['null result', null], ['array result', []],
+    ['missing summary', { ...highCitedResearch, summary: undefined }],
+    ['non-string summary', { ...highCitedResearch, summary: 12 }],
     ['missing confidence', { ...highCitedResearch, confidence: undefined }],
     ['unsupported confidence', { ...highCitedResearch, confidence: 'certain' }],
     ['missing conflicts', { ...highCitedResearch, conflicts: undefined }],
@@ -159,7 +199,7 @@ async function testGroundedResearch() {
   ];
   for (const [field, value] of Object.entries({
     type: 'fax', value: 'not-an-email', sourceType: 'directory', sourceUrl: 'not a URL',
-    official: 'true', active: 'true',
+    official: 'true', active: 'true', sourceTitle: 5,
   })) {
     malformedResults.push([`invalid contact ${field}`, {
       ...highCitedResearch, contacts: [{ ...highCited.contacts[0], [field]: value }],
