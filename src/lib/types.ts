@@ -327,3 +327,73 @@ export interface MarketScan {
   expiresAt?: string | null;
   error?: string | null;
 }
+
+// ---------------------------------------------------------------------------
+// Business ownership claims
+// ---------------------------------------------------------------------------
+
+export type BusinessClaimStatus =
+  | 'pending_research' | 'researching' | 'challenge_pending'
+  | 'needs_review' | 'verified' | 'rejected' | 'failed';
+export type ClaimEvidenceSource = 'website' | 'facebook' | 'instagram' | 'government' | 'other_authoritative';
+export type ClaimContactType = 'email' | 'phone';
+
+export interface BusinessClaim {
+  id: string;
+  accountId: string;
+  contractorId: string;
+  status: BusinessClaimStatus;
+  aiConfidence: 'high' | 'medium' | 'low' | null;
+  aiSummary: string | null;
+  aiModel: string | null;
+  aiQuestions: string[];
+  selectedEvidenceId: string | null;
+  decisionActor: 'automatic' | 'admin' | null;
+  decisionNote: string | null;
+  reviewedBy: string | null;
+  researchStartedAt: string | null;
+  researchCompletedAt: string | null;
+  verifiedAt: string | null;
+  rejectedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BusinessClaimEvidence {
+  id: string;
+  claimId: string;
+  sourceType: ClaimEvidenceSource;
+  sourceUrl: string;
+  sourceTitle: string;
+  contactType: ClaimContactType | null;
+  contactMasked: string | null;
+  isEligible: boolean;
+  eligibilityReason: string;
+  observedAt: string;
+}
+
+export interface BusinessClaimChallenge {
+  id: string;
+  claimId: string;
+  evidenceId: string;
+  channel: 'email' | 'sms';
+  provider: 'resend' | 'telnyx';
+  providerReference: string | null;
+  status: 'pending' | 'sent' | 'verified' | 'expired' | 'failed' | 'attempts_exceeded';
+  attemptCount: number;
+  expiresAt: string;
+  sentAt: string | null;
+  verifiedAt: string | null;
+  createdAt: string;
+}
+
+export interface ClaimantSafeClaim {
+  id: string;
+  contractorId: string;
+  contractorName: string;
+  status: BusinessClaimStatus;
+  evidence: BusinessClaimEvidence[];
+  safeMessage: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
