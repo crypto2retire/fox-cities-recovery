@@ -267,7 +267,11 @@ export async function activateVerifiedClaim(claimId: string, accountId: string, 
       if (!challenge || challenge.status !== 'verified' || !challenge.verified_at ||
         challenge.expires_at.getTime() <= Date.now() || challenge.verified_at > challenge.expires_at) throw new Error('A verified, unexpired challenge is required');
       if (claim.status !== 'challenge_pending') throw new Error('Claim state cannot activate');
-      if (claim.ai_confidence !== 'high' || claim.ai_questions.length || claim.ai_conflicts.length) throw new Error('High confidence without unresolved questions is required');
+      if (claim.ai_confidence !== 'high' ||
+        !Array.isArray(claim.ai_questions) || claim.ai_questions.length !== 0 ||
+        !Array.isArray(claim.ai_conflicts) || claim.ai_conflicts.length !== 0) {
+        throw new Error('High confidence without unresolved questions is required');
+      }
       const evidence = (await client.query<EvidenceRow>(`SELECT * FROM business_claim_evidence WHERE id=$1 AND claim_id=$2 FOR UPDATE`,
         [challenge.evidence_id, claimId])).rows[0];
       if (!evidence?.is_eligible || claim.selected_evidence_id !== evidence.id ||

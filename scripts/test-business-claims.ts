@@ -189,6 +189,18 @@ async function lifecycleTests() {
   await query("UPDATE business_ownership_claims SET ai_confidence='medium' WHERE id=$1", [claim.id]);
   await expectReject(() => activateVerifiedClaim(claim.id, 'business', 'challenge-main'), 'confidence');
   await query("UPDATE business_ownership_claims SET ai_confidence='high' WHERE id=$1", [claim.id]);
+  // Reproduce values accepted by the original 0013 JSONB column. An object's
+  // missing length (or a scalar's falsy length) must never mean no questions.
+  await query('ALTER TABLE business_ownership_claims DROP CONSTRAINT IF EXISTS business_claims_ai_questions_array');
+  for (const invalidQuestions of [{ unresolved: 'Identity conflict' }, '', 0, false, null, ['Unresolved identity']]) {
+    await query('UPDATE business_ownership_claims SET ai_questions=$2::jsonb WHERE id=$1', [claim.id, JSON.stringify(invalidQuestions)]);
+    await expectReject(() => activateVerifiedClaim(claim.id, 'business', 'challenge-main'), 'confidence');
+    assert.equal((await query('SELECT listing_id FROM accounts WHERE id=$1', ['business']))[0].listing_id, null);
+    assert.equal((await getCurrentClaimForAccount('business'))?.status, 'challenge_pending');
+    assert.ok(!(await getAdminClaimDetail(claim.id))?.audit.some((event) => event.eventType === 'claim_verified'));
+  }
+  await query("UPDATE business_ownership_claims SET ai_questions='[]'::jsonb WHERE id=$1", [claim.id]);
+  await query(readFileSync(join(process.cwd(), 'scripts/migrations/0016_business_claim_questions_array.sql'), 'utf8'));
   const rival = await createBusinessClaim('rival', 'listing');
   await saveResearchDecision(rival.id, decision);
   const rivalEvidence = (await query<{id:string}>('SELECT id FROM business_claim_evidence WHERE claim_id=$1', [rival.id]))[0];
@@ -348,7 +360,22 @@ async function runDisposable() {
     await query("INSERT INTO accounts (id,role,email,password_hash) VALUES ('legacy','business','legacy@example.test','fixture')");
     await query("INSERT INTO contractors (id,name,category) VALUES ('legacy','Legacy fixture','roofing')");
     await query("INSERT INTO business_ownership_claims (id,account_id,contractor_id) VALUES ('legacy','legacy','legacy')");
+    await query("UPDATE business_ownership_claims SET ai_questions='{\"unresolved\":\"Legacy identity question\"}'::jsonb WHERE id='legacy'");
+    assert.throws(() => execFileSync(process.execPath, ['scripts/migrate.mjs'], { env: process.env, stdio: 'pipe' }),
+      /business_claims_ai_questions_array/, 'Forward migration must reject malformed questions accepted by 0013');
+    assert.deepEqual((await query("SELECT ai_questions FROM business_ownership_claims WHERE id='legacy'"))[0].ai_questions,
+      { unresolved: 'Legacy identity question' }, 'Failed migration must preserve invalid legacy data');
+    assert.equal((await query("SELECT name FROM schema_migrations WHERE name='0015_business_claim_research_metadata.sql'")).length, 1);
+    assert.equal((await query("SELECT name FROM schema_migrations WHERE name='0016_business_claim_questions_array.sql'")).length, 0);
+    // This explicit repair applies only to the disposable fixture, allowing us
+    // to prove a valid recorded-0015 installation upgrades successfully too.
+    await query("UPDATE business_ownership_claims SET ai_questions='[]'::jsonb WHERE id='legacy'");
     execFileSync(process.execPath, ['scripts/migrate.mjs'], { env: process.env, stdio: 'pipe' });
+    assert.equal((await query("SELECT name FROM schema_migrations WHERE name='0016_business_claim_questions_array.sql'")).length, 1);
+    for (const invalidQuestions of [{}, '', 0, false, null]) {
+      await expectDatabaseRejection(() => query('UPDATE business_ownership_claims SET ai_questions=$1::jsonb WHERE id=$2',
+        [JSON.stringify(invalidQuestions), 'legacy']), 'non-array research questions after forward upgrade');
+    }
     console.log(`Disposable PostgreSQL: ${database}; data_directory: ${location}`);
     assert.deepEqual((await query("SELECT ai_conflicts,grounding_citations FROM business_ownership_claims WHERE id='legacy'"))[0],
       { ai_conflicts: [], grounding_citations: [] });
