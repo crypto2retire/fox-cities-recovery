@@ -336,16 +336,205 @@ async function lifecycleTests() {
   console.log('PASS claim lifecycle, safe projections, audit, terminal redaction, rollback, and concurrent ownership');
 }
 
+async function claimantRouteTests() {
+  const { NextRequest } = await import('next/server');
+  const { createAccountToken } = await import('../src/lib/accounts');
+  const create = (await import('../src/app/api/business-claims/route')).POST;
+  const current = (await import('../src/app/api/business-claims/current/route')).GET;
+  const research = (await import('../src/app/api/business-claims/current/research/route')).POST;
+  const challenge = (await import('../src/app/api/business-claims/current/challenge/route')).POST;
+  const confirm = (await import('../src/app/api/business-claims/current/confirm/route')).POST;
+  process.env.SESSION_SECRET = 'route-fixture-session-secret';
+  process.env.GEMINI_API_KEY = 'fake-only';
+  process.env.LLM_PROVIDER = 'gemini';
+  process.env.RESEND_API_KEY = 'fake-only';
+  process.env.RESEND_FROM_EMAIL = 'test@example.test';
+  process.env.CLAIM_CODE_HMAC_SECRET = 'route-fixture-hmac';
+  const originalFetch = globalThis.fetch;
+  let providerCalls = 0;
+  let deliveredCode = '';
+  let providerFailure = false;
+  let pauseResearch: Promise<void> | null = null;
+  let researchEntered: (() => void) | null = null;
+  globalThis.fetch = async (url, init) => {
+    providerCalls++;
+    if (providerFailure) throw new Error('PRIVATE provider diagnostic');
+    if (String(url).includes('generativelanguage.googleapis.com')) {
+      researchEntered?.();
+      if (pauseResearch) await pauseResearch;
+      return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify({
+        confidence: 'high', summary: 'PRIVATE research', questions: [], conflicts: [],
+        contacts: [{ type: 'email', value: 'private-route@example.test', sourceType: 'website',
+          sourceUrl: 'https://official.example.test/contact', official: true, active: true }],
+      }) }] }, groundingMetadata: { groundingChunks: [{ web: { uri: 'https://official.example.test/contact', title: 'PRIVATE source' } }] } }] });
+    }
+    if (String(url).startsWith('https://api.telnyx.com/')) {
+      return String(url).endsWith('/actions/verify')
+        ? Response.json({ data: { response_code: 'accepted' } })
+        : Response.json({ data: { id: 'fake-telnyx-reference', status: 'pending' } });
+    }
+    assert.equal(String(url), 'https://api.resend.com/emails');
+    const body = JSON.parse(String(init?.body));
+    assert.equal(body.to, 'private-route@example.test');
+    deliveredCode = body.text.match(/\b\d{6}\b/)[0];
+    return Response.json({ id: 'fake-resend-reference' });
+  };
+  const request = (account: string | null, body?: unknown, ip = '192.0.2.60', role: 'business' | 'consumer' = 'business') =>
+    new NextRequest('https://example.test/api/business-claims/current', {
+      method: body === undefined ? 'GET' : 'POST',
+      headers: { 'content-type': 'application/json', 'x-forwarded-for': ip,
+        ...(account ? { cookie: `account_session=${createAccountToken(account, role)}` } : {}) },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+  const safeBody = async (response: Response) => {
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    const text = await response.text();
+    for (const forbidden of ['private-route@example.test', 'PRIVATE', 'fake-resend-reference', 'codeHash', 'contactHash', 'password']) {
+      assert.ok(!text.includes(forbidden), `Unsafe route response: ${forbidden}`);
+    }
+    return JSON.parse(text);
+  };
+  try {
+    for (const name of ['route-owner', 'route-rival', 'route-failure', 'route-research-limit', 'route-consumer', 'route-sms', 'route-delivery-failure', 'route-race']) {
+      await query('INSERT INTO accounts (id,role,email,password_hash) VALUES ($1,$2,$3,$4)',
+        [name, name === 'route-consumer' ? 'consumer' : 'business', `${name}@example.test`, 'fixture']);
+      await query('INSERT INTO contractors (id,name,category) VALUES ($1,$2,$3)', [name, name, 'roofing']);
+    }
+    for (const handler of [create, current, research, challenge, confirm]) {
+      assert.equal((await handler(request(null, handler === current ? undefined : {}))).status, 401);
+      assert.equal((await handler(request('route-consumer', handler === current ? undefined : {}))).status, 403, 'Token business role cannot override database consumer role');
+      assert.equal((await handler(request('deleted-account', handler === current ? undefined : {}))).status, 401);
+    }
+    assert.equal((await current(new NextRequest('https://example.test/api/business-claims/current', { headers: { cookie: 'account_session=forged' } }))).status, 401);
+    assert.equal((await research(request('route-rival', {}))).status, 404);
+    assert.equal((await create(new NextRequest('https://example.test/api/business-claims', {
+      method: 'POST', headers: { cookie: `account_session=${createAccountToken('route-rival', 'business')}` }, body: '{invalid',
+    }))).status, 400);
+    assert.deepEqual(await safeBody(await current(request('route-rival'))), { claim: null });
+    assert.equal((await create(request('route-owner', { contractorId: 'missing' }))).status, 404);
+    assert.equal((await create(request('route-owner', { contractorId: 'route-owner', listingId: 'route-rival' }))).status, 400);
+    const created = await create(request('route-owner', { contractorId: 'route-owner' }, undefined, 'consumer'));
+    assert.equal(created.status, 201, 'Fresh persisted business role is authoritative');
+    const own = (await safeBody(created)).claim;
+    assert.equal(own.status, 'pending_research');
+    assert.equal((await create(request('route-owner', { contractorId: 'route-rival' }))).status, 409);
+    assert.equal((await challenge(request('route-owner', { evidenceId: 'unknown' }))).status, 404);
+    assert.equal((await research(request('route-owner', { claimId: 'foreign' }))).status, 400);
+    const researched = await research(request('route-owner', {}));
+    assert.equal(researched.status, 200);
+    const researchedClaim = (await safeBody(researched)).claim;
+    assert.equal(researchedClaim.status, 'challenge_pending');
+    const evidenceId = researchedClaim.evidence[0].id;
+    assert.ok(researchedClaim.evidence[0].contactMasked.includes('*'));
+    assert.equal((await research(request('route-owner', {}))).status, 409);
+    await create(request('route-rival', { contractorId: 'route-rival' }));
+    for (const selector of ['destination', 'email', 'phone', 'contact', 'contractorId', 'accountId', 'claimId']) {
+      assert.equal((await challenge(request('route-owner', { evidenceId, [selector]: 'attacker-value' }))).status, 400, `Actual challenge schema rejects ${selector}`);
+    }
+    const beforeForeign = providerCalls;
+    assert.equal((await challenge(request('route-rival', { evidenceId }))).status, 404);
+    const sent = await challenge(request('route-owner', { evidenceId }));
+    assert.equal(sent.status, 200);
+    const sentBody = await safeBody(sent);
+    assert.equal(providerCalls, beforeForeign + 1);
+    assert.equal(sentBody.challenge.status, 'sent');
+    const challengeId = sentBody.challenge.id;
+    assert.equal((await challenge(request('route-owner', { evidenceId }))).status, 429, 'Database resend cooldown returns 429');
+    assert.equal((await confirm(request('route-rival', { challengeId, code: deliveredCode }))).status, 404);
+    assert.equal((await confirm(request('route-owner', { challengeId, code: deliveredCode, destination: 'attacker' }))).status, 400);
+    const { rateLimit } = await import('../src/lib/rate-limit');
+    const rivalClaimId = (await safeBody(await current(request('route-rival')))).claim.id;
+    for (let i = 0; i < 100; i++) rateLimit(`business-claims:create:route-rival:192.0.2.99:${rivalClaimId}`, 100, 600_000);
+    assert.equal((await create(request('route-rival', { contractorId: 'route-rival' }, '192.0.2.99'))).status, 429);
+    // Fill the actual combined buckets and prove handlers stop before any provider.
+    for (const operation of ['challenge', 'confirm']) {
+      for (let i = 0; i < 100; i++) rateLimit(`business-claims:${operation}:route-owner:192.0.2.99:${own.id}`, 100, 600_000);
+      const before = providerCalls;
+      const limited = await (operation === 'challenge' ? challenge : confirm)(request('route-owner',
+        operation === 'challenge' ? { evidenceId } : { challengeId, code: deliveredCode }, '192.0.2.99'));
+      assert.equal(limited.status, 429);
+      assert.ok(limited.headers.get('retry-after'));
+      assert.equal(providerCalls, before);
+    }
+    const verified = await confirm(request('route-owner', { challengeId, code: deliveredCode }));
+    assert.equal(verified.status, 200);
+    assert.equal((await safeBody(verified)).claim.status, 'verified');
+    assert.equal((await confirm(request('route-owner', { challengeId, code: deliveredCode }))).status, 409);
+    assert.equal((await challenge(request('route-owner', { evidenceId }))).status, 409);
+    assert.equal((await research(request('route-owner', {}))).status, 409);
+    const limitedClaim = (await safeBody(await create(request('route-research-limit', { contractorId: 'route-research-limit' })))).claim;
+    for (let i = 0; i < 100; i++) rateLimit(`business-claims:research:route-research-limit:192.0.2.60:${limitedClaim.id}`, 100, 600_000);
+    const beforeLimited = providerCalls;
+    assert.equal((await research(request('route-research-limit', {}))).status, 429);
+    assert.equal(providerCalls, beforeLimited);
+    await create(request('route-failure', { contractorId: 'route-failure' }));
+    providerFailure = true;
+    const failed = await research(request('route-failure', {}));
+    assert.equal(failed.status, 200);
+    assert.equal((await safeBody(failed)).claim.status, 'needs_review');
+    assert.equal((await research(request('route-failure', {}))).status, 409, 'Claimant cannot bypass administrator review');
+    providerFailure = false;
+    const raceClaim = (await safeBody(await create(request('route-race', { contractorId: 'route-race' })))).claim;
+    let resumeResearch!: () => void;
+    pauseResearch = new Promise<void>((resolve) => { resumeResearch = resolve; });
+    const entered = new Promise<void>((resolve) => { researchEntered = resolve; });
+    const racing = research(request('route-race', {}));
+    await entered;
+    const beforeRace = providerCalls;
+    assert.equal((await research(request('route-race', {}))).status, 409);
+    assert.equal(providerCalls, beforeRace, 'Only one overlapping request reaches Gemini');
+    const { adminDecideClaim, saveResearchDecision } = await import('../src/lib/business-claims');
+    await adminDecideClaim(raceClaim.id, 'reject', 'Independent administrator decision during research');
+    resumeResearch();
+    assert.equal((await racing).status, 409);
+    assert.equal((await safeBody(await current(request('route-race')))).claim.status, 'rejected');
+    pauseResearch = null;
+    researchEntered = null;
+    process.env.TELNYX_API_KEY = 'fake-only';
+    process.env.TELNYX_VERIFY_PROFILE_ID = 'fake-profile';
+    for (const [accountId, phone] of [['route-sms', '+19205550160'], ['route-delivery-failure', '+19205550161']]) {
+      const next = (await safeBody(await create(request(accountId, { contractorId: accountId })))).claim;
+      await saveResearchDecision(next.id, {
+        status: 'challenge_pending', confidence: 'high', summary: 'PRIVATE fixture', model: 'fixture',
+        questions: [], conflicts: [], citations: [{ url: 'https://official.example.test', title: 'Official fixture' }],
+        contacts: [{ type: 'phone', value: phone, sourceType: 'website', sourceUrl: 'https://official.example.test',
+          sourceTitle: 'Official fixture', official: true, active: true, isEligible: true, eligibilityReason: 'Official' }],
+      });
+      const evidence = (await safeBody(await current(request(accountId)))).claim.evidence[0].id;
+      providerFailure = accountId === 'route-delivery-failure';
+      const delivered = await challenge(request(accountId, { evidenceId: evidence }));
+      if (providerFailure) {
+        assert.equal(delivered.status, 503);
+        await safeBody(delivered);
+        assert.equal((await safeBody(await current(request(accountId)))).claim.status, 'needs_review');
+      } else {
+        assert.equal(delivered.status, 200);
+        const sms = (await safeBody(delivered)).challenge;
+        for (let i = 0; i < 100; i++) rateLimit(`business-claims:confirm:${accountId}:192.0.2.99:${next.id}`, 100, 600_000);
+        const before = providerCalls;
+        assert.equal((await confirm(request(accountId, { challengeId: sms.id, code: '123456' }, '192.0.2.99'))).status, 429);
+        assert.equal(providerCalls, before, 'Rate limited confirmation does not call Telnyx');
+        assert.equal((await confirm(request(accountId, { challengeId: sms.id, code: '123456' }))).status, 200);
+        assert.equal(providerCalls, before + 1);
+      }
+    }
+    assert.equal((await current(request('route-owner', undefined, undefined, 'business'))).status, 200);
+    await query("UPDATE accounts SET role='consumer' WHERE id='route-owner'");
+    assert.equal((await current(request('route-owner'))).status, 403, 'Role changes take effect on next request');
+    console.log('PASS exported claimant routes: authentication, fresh roles, strict schemas, ownership, states, rate limits, masked responses, provider failure, and activation');
+  } finally { globalThis.fetch = originalFetch; }
+}
+
 async function runDisposable() {
   // Fixed, isolated test database; refuse to reuse any existing database.
-  const database = 'fcr_task4_claims_20260908';
+  const database = 'fcr_task6_claims_20260908';
   const admin = new Pool({ connectionString: 'postgresql://127.0.0.1:55439/postgres', max: 1 });
   let created = false;
   try {
     const location = (await admin.query('SHOW data_directory')).rows[0].data_directory as string;
     assert.ok(location.startsWith('/Volumes/Backup drive/Chatgpt/'), 'Test PostgreSQL must use external-drive storage');
     assert.equal((await admin.query('SELECT 1 FROM pg_database WHERE datname=$1', [database])).rowCount, 0, 'Refusing to reuse existing database');
-    await admin.query('CREATE DATABASE fcr_task4_claims_20260908');
+    await admin.query('CREATE DATABASE fcr_task6_claims_20260908');
     created = true;
     process.env.DATABASE_URL = `postgresql://127.0.0.1:55439/${database}`;
     process.env.CLAIM_CONTACT_HASH_SECRET = 'disposable-test-secret';
@@ -402,10 +591,11 @@ async function runDisposable() {
     console.log('PASS recorded migration upgrade, JSON array constraints, and invalid legacy data preservation');
     await main();
     await lifecycleTests();
+    await claimantRouteTests();
   } finally {
     if (created) {
       await getPool().end();
-      await admin.query('DROP DATABASE fcr_task4_claims_20260908');
+      await admin.query('DROP DATABASE fcr_task6_claims_20260908');
       assert.equal((await admin.query('SELECT 1 FROM pg_database WHERE datname=$1', [database])).rowCount, 0);
       console.log('PASS exact disposable database removed');
     }
