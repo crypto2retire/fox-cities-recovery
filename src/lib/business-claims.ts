@@ -361,6 +361,19 @@ export async function getCurrentClaimForAccount(accountId: string): Promise<Clai
   };
 }
 
+/** Reserve a permitted rescan and its administrator audit in one transaction. */
+export async function beginAdminClaimResearch(claimId: string): Promise<boolean> {
+  return transaction(async (client) => {
+    const changed = await client.query(`UPDATE business_ownership_claims
+      SET status='researching',research_started_at=now(),updated_at=now()
+      WHERE id=$1 AND status IN ('pending_research','needs_review','failed') RETURNING id`, [claimId]);
+    if (!changed.rowCount) return false;
+    await audit(client, claimId, { actorType: 'admin', eventType: 'research_started',
+      safeDetails: { status: 'researching' } });
+    return true;
+  });
+}
+
 /** Recover only this account's in-flight research; never replace an admin decision. */
 export async function markClaimResearchFailed(claimId: string, accountId: string): Promise<{ status: 'needs_review' | 'superseded' }> {
   return transaction(async (client) => {

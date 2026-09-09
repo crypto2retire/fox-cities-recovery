@@ -558,16 +558,259 @@ async function claimantRouteTests() {
   } finally { globalThis.fetch = originalFetch; }
 }
 
+async function adminRouteTests() {
+  const { NextRequest } = await import('next/server');
+  const { createSessionToken } = await import('../src/lib/auth');
+  const { createAccountToken } = await import('../src/lib/accounts');
+  const list = (await import('../src/app/api/admin/business-claims/route')).GET;
+  const { GET: detail, PATCH: decide } = await import('../src/app/api/admin/business-claims/[id]/route');
+  const rescan = (await import('../src/app/api/admin/business-claims/[id]/research/route')).POST;
+  const { createBusinessClaim, saveResearchDecision, getAdminClaimDetail } = await import('../src/lib/business-claims');
+  const { rateLimit } = await import('../src/lib/rate-limit');
+  const adminCookie = `admin_session=${encodeURIComponent(createSessionToken())}`;
+  const accountCookie = `account_session=${createAccountToken('admin-route-owner', 'business')}`;
+  const request = (method = 'GET', body?: unknown, cookie = adminCookie, ip = '192.0.2.170') =>
+    new NextRequest('https://example.test/api/admin/business-claims', {
+      method, headers: { cookie, 'content-type': 'application/json', 'x-forwarded-for': ip },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+  const context = (id: string) => ({ params: Promise.resolve({ id }) });
+  const json = async (response: Response) => {
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    const text = await response.text();
+    for (const forbidden of ['contact_value', 'contact_hash', 'code_hash', 'codeHash', 'contactHash',
+      'admin-route-code-secret', 'admin-route-provider-secret', 'providerReference', 'rawProviderBody',
+      'admin-route-password-secret', 'PRIVATE_PROVIDER_ERROR', 'fake-only']) {
+      assert.ok(!text.includes(forbidden), `Admin route leaked ${forbidden}`);
+    }
+    return JSON.parse(text);
+  };
+  for (const cookie of ['', accountCookie, 'admin_session=forged',
+    `admin_session=admin:9999999999999.${'z'.repeat(64)}`,
+    `admin_session=${encodeURIComponent(createAccountToken('admin-route-owner', 'business'))}`]) {
+    for (const response of [await list(request('GET', undefined, cookie)),
+      await detail(request('GET', undefined, cookie), context('missing')),
+      await decide(request('PATCH', { action: 'approve', note: 'Test' }, cookie), context('missing')),
+      await rescan(request('POST', {}, cookie), context('missing'))]) {
+      assert.equal(response.status, 401);
+      assert.deepEqual(await json(response), { error: 'Unauthorized' });
+    }
+  }
+  const claims: Record<string, string> = {};
+  for (const name of ['owner', 'rival', 'reject', 'rescan', 'failure', 'terminal-race', 'limit', 'unique-race']) {
+    const id = `admin-route-${name}`;
+    await query('INSERT INTO accounts (id,role,email,password_hash) VALUES ($1,$2,$3,$4)',
+      [id, 'business', `${id}@example.test`, 'admin-route-password-secret']);
+    if (name !== 'rival') await query('INSERT INTO contractors (id,name,category) VALUES ($1,$2,$3)', [id, id, 'roofing']);
+    claims[name] = (await createBusinessClaim(id, name === 'rival' ? 'admin-route-owner' : id)).id;
+  }
+  const researchDecision: ClaimResearchDecision = {
+    status: 'needs_review', confidence: 'medium', summary: 'Admin private grounded summary', model: 'fixture-model',
+    questions: ['Confirm public business identity'], conflicts: ['Identity question remains'],
+    citations: [{ url: 'https://admin.example.test/contact', title: 'Grounded source' }],
+    contacts: [{ type: 'email', value: 'admin-private@example.test', sourceType: 'website',
+      sourceUrl: 'https://admin.example.test/contact', sourceTitle: 'Grounded source', official: true,
+      active: true, isEligible: false, eligibilityReason: 'Needs identity review' }],
+  };
+  await saveResearchDecision(claims.owner, researchDecision);
+  const evidenceId = (await getAdminClaimDetail(claims.owner))!.evidence[0].id;
+  await query(`INSERT INTO business_claim_challenges
+    (id,claim_id,evidence_id,channel,provider,provider_reference,code_hash,status,expires_at)
+    VALUES ('admin-route-challenge',$1,$2,'email','resend','admin-route-provider-secret','admin-route-code-secret','sent',now()+interval '5 minutes')`,
+  [claims.owner, evidenceId]);
+  const queueResponse = await list(request());
+  assert.equal(queueResponse.status, 200);
+  const queue = await json(queueResponse);
+  assert.ok(queue.claims.some((claim: { id: string; aiSummary: string }) => claim.id === claims.owner && claim.aiSummary === researchDecision.summary));
+  const ownerDetail = await json(await detail(request(), context(claims.owner)));
+  assert.deepEqual(ownerDetail.citations, researchDecision.citations);
+  assert.deepEqual(ownerDetail.conflicts, researchDecision.conflicts);
+  assert.equal(ownerDetail.evidence[0].sourceUrl, researchDecision.contacts[0].sourceUrl);
+  assert.equal(ownerDetail.challenges[0].status, 'sent');
+  assert.ok(!JSON.stringify(ownerDetail).includes('admin-private@example.test'));
+  for (const cookie of ['', accountCookie]) {
+    const response = await detail(request('GET', undefined, cookie), context(claims.owner));
+    assert.equal(response.status, 401);
+    assert.ok(!JSON.stringify(await json(response)).includes('Admin private grounded summary'));
+    assert.equal((await decide(request('PATCH', { action: 'approve', note: 'Unauthorized decision' }, cookie), context(claims.owner))).status, 401);
+    assert.equal((await rescan(request('POST', {}, cookie), context(claims.owner))).status, 401);
+  }
+  assert.equal((await getAdminClaimDetail(claims.owner))!.claim.status, 'needs_review');
+  for (const response of [await detail(request(), context('missing')),
+    await decide(request('PATCH', { action: 'approve', note: 'Review' }), context('missing')),
+    await rescan(request('POST', {}), context('missing'))]) assert.equal(response.status, 404);
+
+  for (const action of ['approve', 'reject', 'redact']) {
+    for (const note of [undefined, null, false, 3, '', ' \n\t ', 'x'.repeat(501)]) {
+      assert.equal((await decide(request('PATCH', { action, note }), context(claims.owner))).status, 400);
+    }
+  }
+  for (const body of [null, [], 'approve', {}, { action: 'unknown', note: 'Review' },
+    { action: 'approve', note: 'Review', status: 'verified' }, { action: 'approve', note: 'Review', accountId: 'other' }]) {
+    assert.equal((await decide(request('PATCH', body), context(claims.owner))).status, 400);
+  }
+  assert.equal((await decide(new NextRequest('https://example.test/api/admin/business-claims', {
+    method: 'PATCH', headers: { cookie: adminCookie }, body: '{invalid',
+  }), context(claims.owner))).status, 400);
+  assert.equal((await decide(request('PATCH', { action: 'redact', note: 'Retention' }), context(claims.owner))).status, 409);
+  assert.ok(!(await getAdminClaimDetail(claims.owner))!.audit.some((event) => event.eventType === 'claim_redacted'));
+  const approve = await decide(request('PATCH', { action: 'approve', note: `  ${'a'.repeat(500)}  ` }), context(claims.owner));
+  assert.equal(approve.status, 200);
+  assert.deepEqual(await json(approve), { claimId: claims.owner, status: 'verified' });
+  const approved = await json(await detail(request(), context(claims.owner)));
+  assert.equal(approved.claim.decisionNote, 'a'.repeat(500));
+  assert.ok(approved.audit.some((event: { eventType: string }) => event.eventType === 'claim_verified'));
+  assert.ok(approved.audit.some((event: { safeDetails: { action?: string } }) => event.safeDetails.action === 'approve'));
+  const rival = await decide(request('PATCH', { action: 'approve', note: 'Competing ownership review' }), context(claims.rival));
+  assert.equal(rival.status, 200);
+  assert.equal((await json(rival)).status, 'needs_review');
+  assert.deepEqual((await query("SELECT id FROM accounts WHERE listing_id='admin-route-owner' AND verification_status='verified'")).map((row) => row.id), ['admin-route-owner']);
+  const escalated = await json(await detail(request(), context(claims.rival)));
+  assert.ok(escalated.audit.some((event: { safeDetails: { reason?: string } }) => event.safeDetails.reason === 'listing_owned'));
+  assert.equal(escalated.claim.decisionNote, 'Competing ownership review');
+  assert.equal((await decide(request('PATCH', { action: 'reject', note: '  Evidence insufficient  ' }), context(claims.reject))).status, 200);
+  const rejected = await json(await detail(request(), context(claims.reject)));
+  assert.equal(rejected.claim.decisionNote, 'Evidence insufficient');
+  assert.ok(rejected.audit.some((event: { eventType: string }) => event.eventType === 'claim_rejected'));
+  for (const id of [claims.owner, claims.reject]) {
+    for (const action of ['approve', 'reject']) assert.equal((await decide(request('PATCH', { action, note: 'No reversal' }), context(id))).status, 409);
+    assert.equal((await rescan(request('POST', {}), context(id))).status, 409);
+    const redacted = await decide(request('PATCH', { action: 'redact', note: 'Do not retain this redaction text' }), context(id));
+    assert.equal(redacted.status, 200);
+    assert.equal((await json(redacted)).redacted, true);
+    const state = await json(await detail(request(), context(id)));
+    assert.ok(state.audit.some((event: { eventType: string }) => event.eventType === 'claim_redacted'));
+    assert.ok(!JSON.stringify(state).includes('Do not retain this redaction text'));
+  }
+  assert.equal((await query('SELECT contact_value,contact_hash FROM business_claim_evidence WHERE id=$1', [evidenceId]))[0].contact_value, null);
+  assert.equal((await query("SELECT listing_id FROM accounts WHERE id='admin-route-owner'"))[0].listing_id, 'admin-route-owner');
+  assert.ok(!(await json(await list(request()))).claims.some((claim: { id: string }) => claim.id === claims.owner || claim.id === claims.reject));
+
+  // Force a real unique-index race through the exported PATCH handler.
+  await query(`INSERT INTO accounts (id,role,email,password_hash,listing_id) VALUES
+    ('admin-route-external','business','admin-route-external@example.test','fixture','admin-route-unique-race')`);
+  const writer = await getPool().connect();
+  let pending: Promise<Response> | undefined;
+  try {
+    await writer.query('BEGIN');
+    await writer.query("UPDATE accounts SET verification_status='verified' WHERE id='admin-route-external'");
+    pending = decide(request('PATCH', { action: 'approve', note: 'Racing admin decision' }), context(claims['unique-race']));
+    const deadline = Date.now() + 5000;
+    let blocked = false;
+    while (Date.now() < deadline) {
+      blocked = (await query(`SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+        AND wait_event_type='Lock' AND query LIKE 'UPDATE accounts SET listing_id=%'`)).length > 0;
+      if (blocked) break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.ok(blocked, 'Actual PATCH reaches competing unique-index write');
+    await writer.query('COMMIT');
+    assert.equal((await json(await pending)).status, 'needs_review');
+    const state = await json(await detail(request(), context(claims['unique-race'])));
+    assert.equal(state.claim.decisionNote, 'Racing admin decision');
+    assert.ok(state.audit.some((event: { safeDetails: { reason?: string } }) => event.safeDetails.reason === 'ownership_race'));
+    assert.ok(state.audit.some((event: { safeDetails: { action?: string } }) => event.safeDetails.action === 'approve'));
+    assert.equal((await query("SELECT listing_id FROM accounts WHERE id='admin-route-unique-race'"))[0].listing_id, null);
+  } finally {
+    await writer.query('ROLLBACK'); writer.release();
+    if (pending) await Promise.allSettled([pending]);
+  }
+
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  let providerFailure = false;
+  let entered: (() => void) | undefined;
+  let pause: Promise<void> | undefined;
+  globalThis.fetch = async (url) => {
+    assert.ok(String(url).includes('generativelanguage.googleapis.com'));
+    calls++; entered?.(); if (pause) await pause;
+    if (providerFailure) throw new Error('PRIVATE_PROVIDER_ERROR');
+    return Response.json({ rawProviderBody: 'PRIVATE_PROVIDER_ERROR', candidates: [{ content: { parts: [{ text: JSON.stringify({
+      confidence: 'high', summary: 'Grounded administrator rescan', questions: [], conflicts: [],
+      contacts: [{ type: 'email', value: 'rescan-private@example.test', sourceType: 'website',
+        sourceUrl: 'https://admin.example.test/contact', official: true, active: true }],
+    }) }] }, groundingMetadata: { groundingChunks: [{ web: { uri: 'https://admin.example.test/contact', title: 'Grounded rescan source' } }] } }] });
+  };
+  try {
+    await saveResearchDecision(claims.rescan, researchDecision);
+    const previousEvidence = (await getAdminClaimDetail(claims.rescan))!.evidence[0].id;
+    await query('UPDATE business_ownership_claims SET selected_evidence_id=$1 WHERE id=$2', [previousEvidence, claims.rescan]);
+    await query(`INSERT INTO business_claim_challenges
+      (id,claim_id,evidence_id,channel,provider,code_hash,status,expires_at)
+      VALUES ('admin-rescan-old',$1,$2,'email','resend','admin-route-code-secret','sent',now()+interval '5 minutes')`,
+    [claims.rescan, previousEvidence]);
+    for (const body of [null, [], { claimId: claims.owner }]) assert.equal((await rescan(request('POST', body), context(claims.rescan))).status, 400);
+    let release!: () => void;
+    pause = new Promise<void>((resolve) => { release = resolve; });
+    const started = new Promise<void>((resolve) => { entered = resolve; });
+    const first = rescan(request('POST', {}), context(claims.rescan));
+    await started;
+    assert.equal((await rescan(request('POST', {}), context(claims.rescan))).status, 409);
+    assert.equal(calls, 1);
+    release(); pause = undefined; entered = undefined;
+    assert.equal((await json(await first)).claim.status, 'challenge_pending');
+    const scanned = await json(await detail(request(), context(claims.rescan)));
+    assert.ok(scanned.audit.some((event: { actorType: string; eventType: string }) => event.actorType === 'admin' && event.eventType === 'research_started'));
+    assert.equal(scanned.claim.selectedEvidenceId, null);
+    assert.equal(scanned.evidence.find((evidence: { id: string }) => evidence.id === previousEvidence).isEligible, false);
+    assert.ok(scanned.evidence.some((evidence: { id: string; isEligible: boolean }) => evidence.id !== previousEvidence && evidence.isEligible));
+    assert.deepEqual((await query("SELECT status,code_hash FROM business_claim_challenges WHERE id='admin-rescan-old'"))[0], { status: 'expired', code_hash: null });
+    assert.equal((await rescan(request('POST', {}), context(claims.rescan))).status, 409);
+    await query("UPDATE business_ownership_claims SET status='failed' WHERE id=$1", [claims.failure]);
+    providerFailure = true;
+    assert.equal((await json(await rescan(request('POST', {}), context(claims.failure)))).claim.status, 'needs_review');
+    providerFailure = false;
+    const hashSecret = process.env.CLAIM_CONTACT_HASH_SECRET;
+    delete process.env.CLAIM_CONTACT_HASH_SECRET;
+    try {
+      const failure = await rescan(request('POST', {}), context(claims.failure));
+      assert.equal(failure.status, 503); await json(failure);
+      const state = await json(await detail(request(), context(claims.failure)));
+      assert.equal(state.claim.status, 'needs_review');
+      assert.ok(state.audit.some((event: { eventType: string }) => event.eventType === 'research_failed'));
+    } finally { process.env.CLAIM_CONTACT_HASH_SECRET = hashSecret; }
+    pause = new Promise<void>((resolve) => { release = resolve; });
+    const raceStarted = new Promise<void>((resolve) => { entered = resolve; });
+    const race = rescan(request('POST', {}), context(claims['terminal-race']));
+    await raceStarted;
+    assert.equal((await decide(request('PATCH', { action: 'reject', note: 'Terminal while researching' }), context(claims['terminal-race']))).status, 200);
+    release(); pause = undefined; entered = undefined;
+    assert.equal((await race).status, 409);
+    assert.equal((await json(await detail(request(), context(claims['terminal-race'])))).claim.status, 'rejected');
+    await query(`CREATE FUNCTION fail_admin_research_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN IF NEW.event_type='research_started' THEN RAISE EXCEPTION 'PRIVATE_PROVIDER_ERROR'; END IF; RETURN NEW; END $$`);
+    await query('CREATE TRIGGER fail_admin_research_audit BEFORE INSERT ON business_claim_audit_events FOR EACH ROW EXECUTE FUNCTION fail_admin_research_audit()');
+    try {
+      const beforeReservation = calls;
+      const failure = await rescan(request('POST', {}), context(claims.limit));
+      assert.equal(failure.status, 503); await json(failure);
+      assert.equal(calls, beforeReservation, 'Failed reservation audit cannot start provider research');
+      assert.equal((await getAdminClaimDetail(claims.limit))!.claim.status, 'pending_research');
+      assert.ok(!(await getAdminClaimDetail(claims.limit))!.audit.some((event) => event.eventType === 'research_started'));
+    } finally {
+      await query('DROP TRIGGER fail_admin_research_audit ON business_claim_audit_events');
+      await query('DROP FUNCTION fail_admin_research_audit()');
+    }
+    for (let count = 0; count < 3; count++) rateLimit(`admin-business-claims:research:claim:${claims.limit}`, 3, 600_000);
+    const before = calls;
+    assert.equal((await rescan(request('POST', {}), context(claims.limit))).status, 429);
+    assert.equal(calls, before);
+    for (let count = 0; count < 30; count++) rateLimit(`admin-business-claims:decision:claim:${claims.limit}`, 30, 600_000);
+    assert.equal((await decide(request('PATCH', { action: 'approve', note: 'Rate limited' }), context(claims.limit))).status, 429);
+  } finally { globalThis.fetch = originalFetch; }
+  console.log('PASS exported admin routes: admin-only sessions, private projections, strict notes/schema, decisions, uniqueness race, terminal redaction, audit, rescan reservation/recovery and limits');
+}
+
 async function runDisposable() {
   // Fixed, isolated test database; refuse to reuse any existing database.
-  const database = 'fcr_task6_claims_20260908';
+  const database = 'fcr_task7_claims_20260908';
   const admin = new Pool({ connectionString: 'postgresql://127.0.0.1:55439/postgres', max: 1 });
   let created = false;
   try {
     const location = (await admin.query('SHOW data_directory')).rows[0].data_directory as string;
     assert.ok(location.startsWith('/Volumes/Backup drive/Chatgpt/'), 'Test PostgreSQL must use external-drive storage');
     assert.equal((await admin.query('SELECT 1 FROM pg_database WHERE datname=$1', [database])).rowCount, 0, 'Refusing to reuse existing database');
-    await admin.query('CREATE DATABASE fcr_task6_claims_20260908');
+    await admin.query('CREATE DATABASE fcr_task7_claims_20260908');
     created = true;
     process.env.DATABASE_URL = `postgresql://127.0.0.1:55439/${database}`;
     process.env.CLAIM_CONTACT_HASH_SECRET = 'disposable-test-secret';
@@ -625,10 +868,11 @@ async function runDisposable() {
     await main();
     await lifecycleTests();
     await claimantRouteTests();
+    await adminRouteTests();
   } finally {
     if (created) {
       await getPool().end();
-      await admin.query('DROP DATABASE fcr_task6_claims_20260908');
+      await admin.query('DROP DATABASE fcr_task7_claims_20260908');
       assert.equal((await admin.query('SELECT 1 FROM pg_database WHERE datname=$1', [database])).rowCount, 0);
       console.log('PASS exact disposable database removed');
     }
