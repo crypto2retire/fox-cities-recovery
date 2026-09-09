@@ -395,7 +395,7 @@ async function claimantRouteTests() {
     return JSON.parse(text);
   };
   try {
-    for (const name of ['route-owner', 'route-rival', 'route-failure', 'route-research-limit', 'route-consumer', 'route-sms', 'route-delivery-failure', 'route-race']) {
+    for (const name of ['route-owner', 'route-rival', 'route-failure', 'route-research-limit', 'route-consumer', 'route-sms', 'route-delivery-failure', 'route-race', 'route-config-failure', 'route-persistence-failure']) {
       await query('INSERT INTO accounts (id,role,email,password_hash) VALUES ($1,$2,$3,$4)',
         [name, name === 'route-consumer' ? 'consumer' : 'business', `${name}@example.test`, 'fixture']);
       await query('INSERT INTO contractors (id,name,category) VALUES ($1,$2,$3)', [name, name, 'roofing']);
@@ -474,6 +474,35 @@ async function claimantRouteTests() {
     assert.equal((await safeBody(failed)).claim.status, 'needs_review');
     assert.equal((await research(request('route-failure', {}))).status, 409, 'Claimant cannot bypass administrator review');
     providerFailure = false;
+    const { getAdminClaimDetail } = await import('../src/lib/business-claims');
+    const configuredHashSecret = process.env.CLAIM_CONTACT_HASH_SECRET;
+    const configClaim = (await safeBody(await create(request('route-config-failure', { contractorId: 'route-config-failure' })))).claim;
+    delete process.env.CLAIM_CONTACT_HASH_SECRET;
+    const configFailed = await research(request('route-config-failure', {}));
+    assert.equal(configFailed.status, 503);
+    await safeBody(configFailed);
+    assert.equal((await safeBody(await current(request('route-config-failure')))).claim.status, 'needs_review',
+      'A missing contact hash secret must not strand the claim in researching');
+    const configDetail = await getAdminClaimDetail(configClaim.id);
+    assert.ok(configDetail?.audit.some((event) => event.eventType === 'research_failed' && event.safeDetails?.status === 'needs_review'));
+    assert.deepEqual(configDetail?.evidence, [], 'Failed research persistence rolls back partially written evidence');
+    assert.equal((await research(request('route-config-failure', {}))).status, 409);
+    process.env.CLAIM_CONTACT_HASH_SECRET = configuredHashSecret;
+    const persistenceClaim = (await safeBody(await create(request('route-persistence-failure', { contractorId: 'route-persistence-failure' })))).claim;
+    await query(`CREATE FUNCTION fail_route_research_evidence() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'PRIVATE simulated evidence persistence failure'; END $$`);
+    await query(`CREATE TRIGGER fail_route_research_evidence BEFORE INSERT ON business_claim_evidence
+      FOR EACH ROW EXECUTE FUNCTION fail_route_research_evidence()`);
+    try {
+      const persistenceFailed = await research(request('route-persistence-failure', {}));
+      assert.equal(persistenceFailed.status, 503);
+      await safeBody(persistenceFailed);
+      assert.equal((await safeBody(await current(request('route-persistence-failure')))).claim.status, 'needs_review');
+      assert.ok((await getAdminClaimDetail(persistenceClaim.id))?.audit.some((event) => event.eventType === 'research_failed'));
+    } finally {
+      await query('DROP TRIGGER fail_route_research_evidence ON business_claim_evidence');
+      await query('DROP FUNCTION fail_route_research_evidence()');
+    }
     const raceClaim = (await safeBody(await create(request('route-race', { contractorId: 'route-race' })))).claim;
     let resumeResearch!: () => void;
     pauseResearch = new Promise<void>((resolve) => { resumeResearch = resolve; });
@@ -485,9 +514,13 @@ async function claimantRouteTests() {
     assert.equal(providerCalls, beforeRace, 'Only one overlapping request reaches Gemini');
     const { adminDecideClaim, saveResearchDecision } = await import('../src/lib/business-claims');
     await adminDecideClaim(raceClaim.id, 'reject', 'Independent administrator decision during research');
+    delete process.env.CLAIM_CONTACT_HASH_SECRET;
     resumeResearch();
     assert.equal((await racing).status, 409);
     assert.equal((await safeBody(await current(request('route-race')))).claim.status, 'rejected');
+    assert.ok(!(await getAdminClaimDetail(raceClaim.id))?.audit.some((event) => event.eventType === 'research_failed'),
+      'Failure recovery must not overwrite or append a failure decision after an administrator terminal decision');
+    process.env.CLAIM_CONTACT_HASH_SECRET = configuredHashSecret;
     pauseResearch = null;
     researchEntered = null;
     process.env.TELNYX_API_KEY = 'fake-only';

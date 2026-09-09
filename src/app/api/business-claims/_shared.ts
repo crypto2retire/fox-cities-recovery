@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAccountById, verifyAccountToken } from '@/lib/accounts';
-import { createBusinessClaim, getCurrentClaimForAccount, saveResearchDecision } from '@/lib/business-claims';
+import { createBusinessClaim, getCurrentClaimForAccount, markClaimResearchFailed, saveResearchDecision } from '@/lib/business-claims';
 import { researchBusinessClaim } from '@/lib/business-claim-research';
 import { sendClaimChallenge, confirmClaimChallenge } from '@/lib/verification-delivery';
 import { getContractorById } from '@/lib/data-store';
@@ -112,7 +112,18 @@ export async function handleClaimRequest(request: NextRequest, operation: Operat
         research_started_at=now(),updated_at=now() WHERE id=$1 AND account_id=$2
         AND status='pending_research' RETURNING id`, [claim.id, account.id]);
       if (!reserved.length) throw new ClaimHttpError(409, 'Research is already underway or the claim changed.');
-      await saveResearchDecision(claim.id, await researchBusinessClaim(contractor));
+      try {
+        await saveResearchDecision(claim.id, await researchBusinessClaim(contractor));
+      } catch (cause) {
+        try {
+          await markClaimResearchFailed(claim.id, account.id);
+        } catch (recoveryError) {
+          // Keep both failures available internally without claiming that the
+          // recovery was persisted, or exposing either diagnostic to claimants.
+          throw new AggregateError([cause, recoveryError], 'Claim research recovery unavailable');
+        }
+        throw cause;
+      }
       return json({ claim: await getCurrentClaimForAccount(account.id) });
     }
     if (operation === 'challenge') {

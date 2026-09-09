@@ -361,6 +361,21 @@ export async function getCurrentClaimForAccount(accountId: string): Promise<Clai
   };
 }
 
+/** Recover only this account's in-flight research; never replace an admin decision. */
+export async function markClaimResearchFailed(claimId: string, accountId: string): Promise<{ status: 'needs_review' | 'superseded' }> {
+  return transaction(async (client) => {
+    // The conditional update acquires the row lock and rechecks the predicates
+    // after any competing decision commits. Audit and state commit together.
+    const changed = await client.query(`UPDATE business_ownership_claims
+      SET status='needs_review',research_completed_at=now(),updated_at=now()
+      WHERE id=$1 AND account_id=$2 AND status='researching' RETURNING id`, [claimId, accountId]);
+    if (!changed.rowCount) return { status: 'superseded' };
+    await audit(client, claimId, { actorType: 'system', eventType: 'research_failed',
+      safeDetails: { status: 'needs_review' } });
+    return { status: 'needs_review' };
+  });
+}
+
 export async function saveResearchDecision(claimId: string, decision: ClaimResearchDecision) {
   await transaction(async (client) => {
     const claim = (await client.query<ClaimRow>('SELECT * FROM business_ownership_claims WHERE id=$1 FOR UPDATE', [claimId])).rows[0];
