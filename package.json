@@ -21,6 +21,7 @@
     "test:claim-policy": "tsx scripts/test-business-claim-policy.ts",
     "test:claims": "tsx scripts/test-business-claims.ts",
     "test:claims:upgrade": "tsx scripts/test-business-claims-upgrade.ts",
+    "test:claim-providers": "tsx scripts/test-business-claim-providers.ts",
     "scan:market": "tsx scripts/scan-market.ts"
   },
   "dependencies": {

@@ -34,10 +34,25 @@ interface EvidenceRow {
 interface ChallengeRow {
   id: string; claim_id: string; evidence_id: string; channel: BusinessClaimChallenge['channel'];
   provider: BusinessClaimChallenge['provider']; provider_reference: string | null;
-  status: BusinessClaimChallenge['status']; attempt_count: number; expires_at: Date;
+  code_hash: string | null; status: BusinessClaimChallenge['status']; attempt_count: number; expires_at: Date;
   sent_at: Date | null; verified_at: Date | null; created_at: Date;
 }
 export interface ClaimActivationResult { status: 'verified' | 'needs_review'; claimId: string }
+export interface PendingClaimChallenge {
+  id: string;
+  claimId: string;
+  evidenceId: string;
+  channel: 'email' | 'sms';
+  provider: 'resend' | 'telnyx';
+  destination: string;
+  destinationMasked: string;
+  codeHash: string | null;
+  expiresAt: Date;
+}
+export interface ReservedClaimConfirmation extends PendingClaimChallenge {
+  providerReference: string | null;
+  attemptCount: number;
+}
 
 const timestamp = (date: Date | null) => date?.toISOString() ?? null;
 function projectClaim(row: ClaimRow): BusinessClaim {
@@ -103,7 +118,7 @@ function validateAudit(event: SafeClaimAuditInput) {
       (['count', 'evidenceCount', 'eligibleCount', 'attemptCount'].includes(key) && typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) ||
       (key === 'noteProvided' && typeof value === 'boolean') ||
       (['challengeId', 'evidenceId'].includes(key) && typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value)) ||
-      (key === 'status' && ['pending_research', 'researching', 'challenge_pending', 'needs_review', 'verified', 'rejected', 'failed'].includes(String(value))) ||
+      (key === 'status' && ['pending_research', 'researching', 'challenge_pending', 'needs_review', 'pending', 'sent', 'verified', 'rejected', 'expired', 'failed', 'attempts_exceeded'].includes(String(value))) ||
       (key === 'action' && ['approve', 'reject', 'redact'].includes(String(value))) ||
       (key === 'channel' && ['email', 'sms'].includes(String(value))) ||
       (key === 'reason' && ['listing_owned', 'ownership_race', 'account_changed'].includes(String(value)));
@@ -118,6 +133,137 @@ async function audit(client: PoolClient, claimId: string, event: SafeClaimAuditI
 }
 export async function appendClaimAudit(claimId: string, event: SafeClaimAuditInput) {
   await transaction(async (client) => { await audit(client, claimId, event); });
+}
+
+export async function createPendingClaimChallenge(input: {
+  id: string; accountId: string; claimId: string; evidenceId: string;
+  emailCodeHash: string; now: Date; expiresAt: Date; cooldownMs: number;
+}): Promise<PendingClaimChallenge> {
+  return transaction(async (client) => {
+    const claim = (await client.query<ClaimRow>(
+      'SELECT * FROM business_ownership_claims WHERE id=$1 AND account_id=$2 FOR UPDATE',
+      [input.claimId, input.accountId],
+    )).rows[0];
+    if (!claim) throw new Error('Claim not found');
+    if (claim.status !== 'challenge_pending') throw new Error('Claim state cannot accept a challenge');
+    const evidence = (await client.query<EvidenceRow & { contact_value: string | null; contact_hash: string | null }>(
+      'SELECT * FROM business_claim_evidence WHERE id=$1 AND claim_id=$2 FOR UPDATE',
+      [input.evidenceId, input.claimId],
+    )).rows[0];
+    if (!evidence?.is_eligible || !evidence.contact_type || !evidence.contact_value || !evidence.contact_hash || !evidence.contact_masked) {
+      throw new Error('Eligible claim evidence is required');
+    }
+    const last = (await client.query<{ created_at: Date }>(`SELECT challenge.created_at
+      FROM business_claim_challenges challenge
+      JOIN business_claim_evidence challenge_evidence ON challenge_evidence.id=challenge.evidence_id
+      WHERE challenge.claim_id=$1 OR challenge_evidence.contact_hash=$2
+      ORDER BY challenge.created_at DESC,challenge.id DESC LIMIT 1`,
+      [input.claimId, evidence.contact_hash],
+    )).rows[0];
+    if (last && input.now.getTime() - last.created_at.getTime() < input.cooldownMs) {
+      throw new Error('Please wait before requesting another verification code');
+    }
+    const channel = evidence.contact_type === 'email' ? 'email' : 'sms';
+    const provider = channel === 'email' ? 'resend' : 'telnyx';
+    const codeHash = channel === 'email' ? input.emailCodeHash : null;
+    if (!/^[a-f0-9]{64}$/.test(input.emailCodeHash) || input.expiresAt.getTime() <= input.now.getTime()) {
+      throw new Error('Invalid challenge configuration');
+    }
+    await client.query("UPDATE business_claim_challenges SET status='expired',code_hash=NULL WHERE claim_id=$1 AND status IN ('pending','sent')", [input.claimId]);
+    await client.query('UPDATE business_ownership_claims SET selected_evidence_id=$2,updated_at=$3 WHERE id=$1',
+      [input.claimId, input.evidenceId, input.now]);
+    await client.query(`INSERT INTO business_claim_challenges
+      (id,claim_id,evidence_id,channel,provider,code_hash,status,expires_at,created_at)
+      VALUES ($1,$2,$3,$4,$5,$6,'pending',$7,$8)`,
+    [input.id, input.claimId, input.evidenceId, channel, provider, codeHash, input.expiresAt, input.now]);
+    return { id: input.id, claimId: input.claimId, evidenceId: input.evidenceId, channel, provider,
+      destination: evidence.contact_value, destinationMasked: evidence.contact_masked,
+      codeHash, expiresAt: input.expiresAt };
+  });
+}
+
+export async function markClaimChallengeDelivery(input: {
+  accountId: string; claimId: string; challengeId: string; now: Date;
+  outcome: 'sent' | 'failed'; providerReference?: string;
+}) {
+  await transaction(async (client) => {
+    const updated = await client.query<{ evidence_id: string; channel: 'email' | 'sms' }>(`UPDATE business_claim_challenges challenge
+      SET status=$4::text,provider_reference=$5,sent_at=CASE WHEN $4::text='sent' THEN $6::timestamptz ELSE NULL END,
+        code_hash=CASE WHEN $4::text='failed' THEN NULL ELSE code_hash END
+      FROM business_ownership_claims claim
+      WHERE challenge.id=$3 AND challenge.claim_id=$2 AND claim.id=challenge.claim_id AND claim.account_id=$1
+        AND challenge.status='pending'
+      RETURNING challenge.evidence_id,challenge.channel`,
+    [input.accountId, input.claimId, input.challengeId, input.outcome,
+      input.outcome === 'sent' ? input.providerReference ?? null : null, input.now]);
+    if (!updated.rowCount) throw new Error('Challenge not found');
+    if (input.outcome === 'failed') {
+      await client.query("UPDATE business_ownership_claims SET status='needs_review',updated_at=$2 WHERE id=$1", [input.claimId, input.now]);
+    }
+    await audit(client, input.claimId, { actorType: 'account', actorId: input.accountId,
+      eventType: input.outcome === 'sent' ? 'challenge_sent' : 'challenge_delivery_failed',
+      safeDetails: { challengeId: input.challengeId, evidenceId: updated.rows[0].evidence_id,
+        channel: updated.rows[0].channel, status: input.outcome } });
+  });
+}
+
+export async function reserveClaimConfirmation(input: {
+  accountId: string; claimId: string; challengeId: string; now: Date; maxAttempts: number;
+}): Promise<ReservedClaimConfirmation | { status: 'expired' | 'attempts_exceeded' }> {
+  return transaction(async (client) => {
+    const row = (await client.query<ChallengeRow & { account_id: string; contact_value: string; contact_masked: string }>(`SELECT
+      challenge.*,claim.account_id,evidence.contact_value,evidence.contact_masked
+      FROM business_claim_challenges challenge
+      JOIN business_ownership_claims claim ON claim.id=challenge.claim_id
+      JOIN business_claim_evidence evidence ON evidence.id=challenge.evidence_id AND evidence.claim_id=challenge.claim_id
+      WHERE challenge.id=$1 AND challenge.claim_id=$2 AND claim.account_id=$3 FOR UPDATE OF challenge,claim,evidence`,
+    [input.challengeId, input.claimId, input.accountId])).rows[0];
+    if (!row || row.status !== 'sent') throw new Error('Challenge not found or unavailable');
+    if (row.expires_at.getTime() <= input.now.getTime()) {
+      await client.query("UPDATE business_claim_challenges SET status='expired',code_hash=NULL WHERE id=$1", [row.id]);
+      return { status: 'expired' };
+    }
+    if (row.attempt_count >= input.maxAttempts) {
+      await client.query("UPDATE business_claim_challenges SET status='attempts_exceeded',code_hash=NULL WHERE id=$1", [row.id]);
+      return { status: 'attempts_exceeded' };
+    }
+    const attemptCount = row.attempt_count + 1;
+    await client.query('UPDATE business_claim_challenges SET attempt_count=$2 WHERE id=$1', [row.id, attemptCount]);
+    return { id: row.id, claimId: row.claim_id, evidenceId: row.evidence_id, channel: row.channel,
+      provider: row.provider, destination: row.contact_value, destinationMasked: row.contact_masked,
+      codeHash: row.code_hash, expiresAt: row.expires_at, providerReference: row.provider_reference, attemptCount };
+  });
+}
+
+export async function finishClaimConfirmation(input: {
+  accountId: string; claimId: string; challengeId: string; now: Date; attemptCount: number;
+  result: 'verified' | 'rejected' | 'expired' | 'attempts_exceeded' | 'failed'; maxAttempts: number;
+}) {
+  return transaction(async (client) => {
+    const challenge = (await client.query<ChallengeRow>(`SELECT challenge.* FROM business_claim_challenges challenge
+      JOIN business_ownership_claims claim ON claim.id=challenge.claim_id
+      WHERE challenge.id=$1 AND challenge.claim_id=$2 AND claim.account_id=$3 FOR UPDATE OF challenge`,
+    [input.challengeId, input.claimId, input.accountId])).rows[0];
+    if (!challenge || challenge.status !== 'sent' || challenge.attempt_count !== input.attemptCount) {
+      throw new Error('Challenge not found or unavailable');
+    }
+    const requestedResult = input.result === 'verified' && challenge.expires_at.getTime() <= input.now.getTime()
+      ? 'expired' : input.result;
+    const terminalStatus = requestedResult === 'rejected' && input.attemptCount >= input.maxAttempts
+      ? 'attempts_exceeded' : requestedResult;
+    const status = terminalStatus === 'rejected' ? 'sent' : terminalStatus;
+    await client.query(`UPDATE business_claim_challenges SET status=$2,
+      verified_at=CASE WHEN $2='verified' THEN $3::timestamptz ELSE verified_at END,
+      code_hash=CASE WHEN $2 IN ('verified','expired','attempts_exceeded','failed') THEN NULL ELSE code_hash END
+      WHERE id=$1`, [input.challengeId, status, input.now]);
+    if (status === 'failed') {
+      await client.query("UPDATE business_ownership_claims SET status='needs_review',updated_at=$2 WHERE id=$1", [input.claimId, input.now]);
+    }
+    await audit(client, input.claimId, { actorType: 'account', actorId: input.accountId,
+      eventType: status === 'verified' ? 'challenge_verified' : 'challenge_confirmation',
+      safeDetails: { challengeId: input.challengeId, attemptCount: input.attemptCount } });
+    return { status: terminalStatus };
+  });
 }
 
 export async function createBusinessClaim(accountId: string, contractorId: string): Promise<ClaimantSafeClaim> {
@@ -255,7 +401,7 @@ async function linkAccount(client: PoolClient, claim: ClaimRow, actor: 'automati
   await audit(client, claim.id, { actorType: actor, eventType: 'claim_verified', safeDetails: { status: 'verified' } });
   return { status: 'verified' as const, claimId: claim.id };
 }
-export async function activateVerifiedClaim(claimId: string, accountId: string, challengeId: string): Promise<ClaimActivationResult> {
+export async function activateVerifiedClaim(claimId: string, accountId: string, challengeId: string, now = new Date()): Promise<ClaimActivationResult> {
   try {
     return await transaction(async (client) => {
       const claim = (await client.query<ClaimRow>('SELECT * FROM business_ownership_claims WHERE id=$1 AND account_id=$2 FOR UPDATE', [claimId, accountId])).rows[0];
@@ -265,7 +411,7 @@ export async function activateVerifiedClaim(claimId: string, accountId: string, 
       const challenge = (await client.query<ChallengeRow>(`SELECT * FROM business_claim_challenges
         WHERE id=$1 AND claim_id=$2 FOR UPDATE`, [challengeId, claimId])).rows[0];
       if (!challenge || challenge.status !== 'verified' || !challenge.verified_at ||
-        challenge.expires_at.getTime() <= Date.now() || challenge.verified_at > challenge.expires_at) throw new Error('A verified, unexpired challenge is required');
+        challenge.expires_at.getTime() <= now.getTime() || challenge.verified_at > challenge.expires_at) throw new Error('A verified, unexpired challenge is required');
       if (claim.status !== 'challenge_pending') throw new Error('Claim state cannot activate');
       if (claim.ai_confidence !== 'high' ||
         !Array.isArray(claim.ai_questions) || claim.ai_questions.length !== 0 ||
