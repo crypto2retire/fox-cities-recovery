@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { BusinessClaimPanel, canLoadAccountQuotes } from "@/components/BusinessClaimPanel";
 
 interface Account {
   id: string;
@@ -9,6 +10,7 @@ interface Account {
   email: string;
   name: string;
   listingId: string | null;
+  verificationStatus: "unverified" | "verified";
 }
 
 interface Quote {
@@ -50,7 +52,7 @@ export default function AccountPage() {
   const [busy, setBusy] = useState(false);
 
   const load = () => {
-    fetch("/api/auth/account")
+    fetch("/api/auth/account", { cache: "no-store" })
       .then((r) => r.json())
       .then((d) => {
         setAccount(d.account ?? null);
@@ -58,23 +60,21 @@ export default function AccountPage() {
       });
   };
 
-  const loadQuotes = () => {
-    fetch("/api/quotes")
-      .then(async (r) => {
-        if (r.status === 401) return [];
-        if (!r.ok) throw new Error("Failed to load quotes");
-        return r.json();
-      })
-      .then((q) => setQuotes(Array.isArray(q) ? q : []))
-      .catch(() => setQuotes([]));
-  };
-
   useEffect(() => {
     load();
   }, []);
 
   useEffect(() => {
-    if (account) loadQuotes();
+    if (!canLoadAccountQuotes(account)) return;
+    const controller = new AbortController();
+    fetch("/api/quotes", { cache: "no-store", signal: controller.signal })
+      .then(async (response) => {
+        if (!response.ok) throw new Error("Failed to load quotes");
+        return response.json();
+      })
+      .then((data) => { if (!controller.signal.aborted) setQuotes(Array.isArray(data) ? data : []); })
+      .catch(() => { if (!controller.signal.aborted) setQuotes([]); });
+    return () => controller.abort();
   }, [account]);
 
   const submit = async (e: React.FormEvent) => {
@@ -193,6 +193,10 @@ export default function AccountPage() {
         </button>
       </div>
 
+      {account.role === "business" && !canLoadAccountQuotes(account) && (
+        <BusinessClaimPanel key={account.id} account={account} />
+      )}
+
       <div className="flex items-center justify-between mb-4">
         <h2 className="font-bold text-lg">
           {account.role === "business" ? "Incoming quote requests" : "Your projects"}
@@ -204,7 +208,11 @@ export default function AccountPage() {
         )}
       </div>
 
-      {quotes.length === 0 ? (
+      {!canLoadAccountQuotes(account) ? (
+        <div className="bg-blue-50 border border-blue-200 rounded-xl p-6 text-sm text-blue-900">
+          Verify your business listing to access incoming quote requests. Your claim status and next steps are shown above.
+        </div>
+      ) : quotes.length === 0 ? (
         <div className="text-center py-16 text-gray-400 bg-white rounded-xl border">
           <div className="text-4xl mb-2">📋</div>
           <p>{account.role === "business" ? "No quote requests yet." : "You haven't requested any quotes yet."}</p>
