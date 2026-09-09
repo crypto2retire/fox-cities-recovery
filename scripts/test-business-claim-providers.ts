@@ -75,6 +75,36 @@ async function providerContracts() {
   assert.deepEqual(malformed, { status: 'failed' });
 
   const privateValues = ['public@example.test', '+19205550123', 'secret provider details'];
+  const originalTimeout = AbortSignal.timeout;
+  let timeoutRequests = 0;
+  let abortedRequests = 0;
+  // Advance only the provider's native deadline; never make a network request
+  // or wait fifteen real seconds to exercise a hung provider.
+  AbortSignal.timeout = (milliseconds: number) => {
+    assert.equal(milliseconds, 15_000);
+    timeoutRequests++;
+    const controller = new AbortController();
+    queueMicrotask(() => controller.abort(new DOMException('Synthetic deadline', 'TimeoutError')));
+    return controller.signal;
+  };
+  const hungFetch: typeof fetch = async (_input, init) => {
+    if (!init?.signal) return response({ id: 'unbounded-provider', data: { id: 'unbounded-provider', status: 'pending', response_code: 'accepted' } });
+    return new Promise((_resolve, reject) => {
+      const abort = () => { abortedRequests++; reject(init.signal!.reason); };
+      if (init.signal!.aborted) abort();
+      else init.signal!.addEventListener('abort', abort, { once: true });
+    });
+  };
+  try {
+    await expectReject(() => sendEmailVerification({ to: 'public@example.test', code: '123456',
+      apiKey: 'synthetic-key', from: 'verify@example.test' }, hungFetch), 'delivery unavailable', privateValues);
+    await expectReject(() => startSmsVerification({ phoneNumber: '+19205550123',
+      apiKey: 'synthetic-key', verifyProfileId: 'synthetic-profile' }, hungFetch), 'delivery unavailable', privateValues);
+    assert.deepEqual(await checkSmsVerification({ phoneNumber: '+19205550123', code: '123456',
+      apiKey: 'synthetic-key', verifyProfileId: 'synthetic-profile' }, hungFetch), { status: 'failed' });
+    assert.equal(timeoutRequests, 3, 'Every delivery/check request must set a bounded deadline');
+    assert.equal(abortedRequests, 3, 'Every stalled provider must observe cancellation');
+  } finally { AbortSignal.timeout = originalTimeout; }
   await expectReject(() => sendEmailVerification({
     to: privateValues[0], code: '123456', apiKey: 'resend-test-key', from: 'verify@example.test',
   }, async () => response({ message: `${privateValues[2]} ${privateValues[0]}` }, 422)), 'delivery unavailable', privateValues);
@@ -382,6 +412,41 @@ async function orchestrationContracts() {
   releaseLateConfirm();
   assert.equal((await lateConfirmation).status, 'superseded');
   assert.equal((await query<{status:string}>('SELECT status FROM business_ownership_claims WHERE id=$1', [lateConfirmClaim.id]))[0].status, 'rejected');
+
+  for (const [index, operation] of ['email-send', 'sms-send', 'sms-check'].entries()) {
+    const accountId = `synthetic-timeout-${operation}`;
+    await query(`INSERT INTO accounts (id,role,email,password_hash) VALUES ($1,'business',$2,'fixture-only')`, [accountId, `${accountId}@example.test`]);
+    await query(`INSERT INTO contractors (id,name,category) VALUES ($1,$2,'roofing')`, [accountId, `Synthetic ${operation} timeout fixture`]);
+    const timeoutClaim = await createBusinessClaim(accountId, accountId);
+    await saveResearchDecision(timeoutClaim.id, operation === 'email-send' ? emailResearch(`${accountId}@example.test`) : phoneResearch(`+1202555012${index}`));
+    const evidenceId = (await query<{ id: string }>('SELECT id FROM business_claim_evidence WHERE claim_id=$1', [timeoutClaim.id]))[0].id;
+    const challenge = operation === 'sms-check' ? await sendClaimChallenge(accountId, timeoutClaim.id, evidenceId, context) : null;
+    const originalTimeout = AbortSignal.timeout;
+    AbortSignal.timeout = (milliseconds) => {
+      assert.equal(milliseconds, 15_000);
+      const controller = new AbortController();
+      queueMicrotask(() => controller.abort(new DOMException('Synthetic private timeout diagnostic', 'TimeoutError')));
+      return controller.signal;
+    };
+    const timeoutContext = { ...context, fetchImpl: (async (_input, init) => {
+      assert.ok(init?.signal, 'Provider must supply a cancellation deadline');
+      return new Promise<Response>((_resolve, reject) => {
+        if (init.signal!.aborted) reject(init.signal!.reason);
+        else init.signal!.addEventListener('abort', () => reject(init.signal!.reason), { once: true });
+      });
+    }) as typeof fetch };
+    try {
+      if (challenge) assert.equal((await confirmClaimChallenge(accountId, timeoutClaim.id, challenge.id, '123456', timeoutContext)).status, 'failed');
+      else await expectReject(() => sendClaimChallenge(accountId, timeoutClaim.id, evidenceId, timeoutContext), 'delivery unavailable', ['Synthetic private timeout diagnostic']);
+    } finally { AbortSignal.timeout = originalTimeout; }
+    const detail = (await getAdminClaimDetail(timeoutClaim.id))!;
+    assert.equal(detail.claim.status, 'needs_review', `${operation} timeout must become actionable review`);
+    assert.ok(detail.challenges.every((item) => item.status === 'failed'));
+    assert.ok(detail.audit.some((event) => event.eventType === (challenge ? 'challenge_confirmation_failed' : 'challenge_delivery_failed')));
+    assert.equal((await query('SELECT listing_id FROM accounts WHERE id=$1', [accountId]))[0].listing_id, null);
+    assert.ok(!JSON.stringify(detail).includes('Synthetic private timeout diagnostic'));
+  }
+  console.log('PASS bounded Resend/Telnyx send/check cancellation reaches audited review without activation');
 
   console.log('PASS claim ownership, eligible server destination, cooldown, attempts, replay, HMAC, expiry, and SMS activation');
 }

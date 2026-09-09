@@ -336,6 +336,199 @@ async function lifecycleTests() {
   console.log('PASS claim lifecycle, safe projections, audit, terminal redaction, rollback, and concurrent ownership');
 }
 
+async function integratedWorkflowTests() {
+  const { createBusinessClaim, saveResearchDecision, getCurrentClaimForAccount, getAdminClaimQueue,
+    getAdminClaimDetail, adminDecideClaim, redactBusinessClaim } = await import('../src/lib/business-claims');
+  const { researchBusinessClaim } = await import('../src/lib/business-claim-research');
+  const { sendClaimChallenge, confirmClaimChallenge } = await import('../src/lib/verification-delivery');
+  const { getAccountById } = await import('../src/lib/accounts');
+  const { getContractorById } = await import('../src/lib/data-store');
+  // Explicit synthetic fixtures, used exclusively in this disposable database.
+  const keys = ['email', 'sms', 'medium', 'low', 'missing-citation', 'conflict', 'research-failure',
+    'delivery-failure', 'duplicate', 'forged-eligibility', 'rescan-rollback'];
+  for (const key of keys) {
+    await query(`INSERT INTO accounts (id,role,email,password_hash) VALUES ($1,'business',$2,'fixture-only')`,
+      [`integrated-${key}`, `integrated-${key}@example.test`]);
+    await query(`INSERT INTO contractors (id,name,category) VALUES ($1,$2,'roofing')`,
+      [`integrated-${key}`, `Synthetic integrated ${key} test fixture`]);
+  }
+  const source = 'https://integrated.example.test/contact';
+  const citations = [{ url: source, title: 'Synthetic official contact fixture' }];
+  const research = (key: string) => ({ confidence: 'high' as ClaimResearchDecision['confidence'], summary: 'Synthetic research fixture',
+    questions: [] as string[], conflicts: [] as string[], contacts: [{
+      type: key === 'sms' ? 'phone' as const : 'email' as const,
+      value: key === 'sms' ? '+12025550123' : `integrated-${key}@example.test`,
+      sourceType: 'website', sourceUrl: source, official: true, active: true,
+    }] });
+  async function decisionFor(key: string, changes: Partial<ReturnType<typeof research>> = {}, grounded = true) {
+    const contractor = await getContractorById(`integrated-${key}`);
+    assert.ok(contractor);
+    return researchBusinessClaim(contractor, async () => ({ text: JSON.stringify({ ...research(key), ...changes }),
+      citations: grounded ? citations : [], toolCalls: [] }));
+  }
+  const originalEnvironment = { ...process.env };
+  Object.assign(process.env, { RESEND_API_KEY: 'synthetic-resend-key', RESEND_FROM_EMAIL: 'verification@example.test',
+    TELNYX_API_KEY: 'synthetic-telnyx-key', TELNYX_VERIFY_PROFILE_ID: 'synthetic-profile',
+    CLAIM_CODE_HMAC_SECRET: 'synthetic-integrated-code-secret' });
+  const expectedCode = '654321';
+  const calls: { url: string; body: Record<string, unknown> }[] = [];
+  const fakeDelivery = { randomCode: () => expectedCode, fetchImpl: (async (input, init) => {
+    const url = String(input);
+    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    calls.push({ url, body });
+    assert.equal(init?.method, 'POST');
+    if (url === 'https://api.resend.com/emails') {
+      assert.ok(String(body.text).includes(expectedCode));
+      return Response.json({ id: 'synthetic-resend-reference' });
+    }
+    if (url === 'https://api.telnyx.com/v2/verifications/sms') {
+      assert.equal(body.phone_number, '+12025550123');
+      return Response.json({ data: { id: 'synthetic-telnyx-reference', status: 'pending' } });
+    }
+    assert.equal(url, 'https://api.telnyx.com/v2/verifications/by_phone_number/%2B12025550123/actions/verify');
+    assert.equal(body.code, expectedCode);
+    return Response.json({ data: { response_code: 'accepted' } });
+  }) as typeof fetch };
+  try {
+    // A forged private decision must still pass the persistence citation gate.
+    // This regression deliberately bypasses the adapter to test defense in depth.
+    const forged = await createBusinessClaim('integrated-forged-eligibility', 'integrated-forged-eligibility');
+    const cited = await decisionFor('forged-eligibility');
+    await saveResearchDecision(forged.id, { ...cited, citations: [] });
+    assert.equal((await getCurrentClaimForAccount('integrated-forged-eligibility'))?.status, 'needs_review',
+      'Persistence must reject forged eligibility without grounding citations');
+    assert.ok((await getAdminClaimDetail(forged.id))?.evidence.every((item) => !item.isEligible));
+    const submissions = await Promise.all([
+      createBusinessClaim('integrated-medium', 'integrated-medium'),
+      createBusinessClaim('integrated-low', 'integrated-medium'),
+    ]);
+    assert.deepEqual(submissions.map((claim) => claim.status).sort(), ['needs_review', 'pending_research'],
+      'Concurrent competing submissions must reserve only one automatic research path');
+    for (const claim of submissions) await adminDecideClaim(claim.id, 'reject', 'Synthetic submission race fixture cleanup');
+
+    for (const key of ['email', 'sms']) {
+      const claim = await createBusinessClaim(`integrated-${key}`, `integrated-${key}`);
+      await saveResearchDecision(claim.id, await decisionFor(key));
+      const current = await getCurrentClaimForAccount(`integrated-${key}`);
+      assert.equal(current?.status, 'challenge_pending');
+      assert.equal((await getAccountById(`integrated-${key}`))?.listingId, null, 'Research alone cannot link a listing');
+      const challenge = await sendClaimChallenge(`integrated-${key}`, claim.id, current!.evidence[0].id, fakeDelivery);
+      assert.equal(challenge.channel, key === 'email' ? 'email' : 'sms');
+      assert.equal((await getAccountById(`integrated-${key}`))?.listingId, null, 'Delivery acceptance alone cannot link a listing');
+      assert.equal((await confirmClaimChallenge(`integrated-${key}`, claim.id, challenge.id, expectedCode, fakeDelivery)).status, 'verified');
+      const account = await getAccountById(`integrated-${key}`);
+      assert.equal(account?.listingId, `integrated-${key}`);
+      assert.equal(account?.verificationStatus, 'verified');
+      const detail = await getAdminClaimDetail(claim.id);
+      assert.equal(detail?.claim.decisionActor, 'automatic');
+      assert.equal(detail?.audit.filter((event) => event.eventType === 'claim_verified').length, 1);
+      assert.equal((await query('SELECT code_hash FROM business_claim_challenges WHERE id=$1', [challenge.id]))[0].code_hash, null);
+      assert.ok(!(await getAdminClaimQueue()).some((item) => item.id === claim.id));
+      const safe = JSON.stringify({ current: await getCurrentClaimForAccount(`integrated-${key}`), challenge, audit: detail?.audit });
+      for (const privateValue of [research(key).contacts[0].value, expectedCode, 'synthetic-resend-reference', 'synthetic-telnyx-reference']) {
+        assert.ok(!safe.includes(privateValue), 'Safe projection and audit must omit contacts, codes and provider references');
+      }
+    }
+    assert.deepEqual(calls.map((call) => call.url), ['https://api.resend.com/emails',
+      'https://api.telnyx.com/v2/verifications/sms',
+      'https://api.telnyx.com/v2/verifications/by_phone_number/%2B12025550123/actions/verify']);
+    assert.equal(calls[0].body.to, 'integrated-email@example.test');
+
+    const reviewClaims: { key: string; id: string }[] = [];
+    for (const key of ['medium', 'low', 'missing-citation', 'conflict', 'research-failure', 'delivery-failure', 'duplicate']) {
+      const claim = await createBusinessClaim(`integrated-${key}`, key === 'duplicate' ? 'integrated-email' : `integrated-${key}`);
+      if (key === 'duplicate') {
+        assert.equal(claim.status, 'needs_review', 'An already-owned listing must reach review at submission');
+        assert.equal(claim.safeMessage, 'Your claim needs administrator review.');
+      }
+      const decision = key === 'research-failure'
+        ? await researchBusinessClaim((await getContractorById(`integrated-${key}`))!, async () => {
+          throw new Error('synthetic-raw-provider-body private-destination@example.test');
+        })
+        : await decisionFor(key, key === 'medium' || key === 'low' ? { confidence: key }
+          : key === 'conflict' ? { conflicts: ['Synthetic conflicting business identity; administrator must reconcile sources.'] } : {}, key !== 'missing-citation');
+      await saveResearchDecision(claim.id, decision);
+      if (key === 'delivery-failure' || key === 'duplicate') {
+        const current = (await getCurrentClaimForAccount(`integrated-${key}`))!;
+        if (key === 'delivery-failure') {
+          await expectReject(() => sendClaimChallenge(`integrated-${key}`, claim.id, current.evidence[0].id,
+            { ...fakeDelivery, fetchImpl: async () => Response.json({ error: 'synthetic-raw-provider-body' }, { status: 503 }) }), 'Verification delivery unavailable');
+        } else {
+          const sent = await sendClaimChallenge(`integrated-${key}`, claim.id, current.evidence[0].id, fakeDelivery);
+          assert.equal((await confirmClaimChallenge(`integrated-${key}`, claim.id, sent.id, expectedCode, fakeDelivery)).status, 'needs_review');
+          assert.equal((await getAccountById('integrated-email'))?.listingId, 'integrated-email', 'Duplicate cannot displace the verified owner');
+        }
+      }
+      reviewClaims.push({ key, id: claim.id });
+    }
+    const queue = await getAdminClaimQueue();
+    for (const { key, id } of reviewClaims) {
+      assert.equal(queue.find((item) => item.id === id)?.status, 'needs_review', `${key} must reach the administrator queue`);
+      const detail = (await getAdminClaimDetail(id))!;
+      const reasons = ['insufficient_confidence', 'missing_grounding', 'conflicting_evidence'];
+      assert.ok(detail.claim.aiQuestions.length > 0 || detail.conflicts.length > 0 ||
+        detail.evidence.some((item) => reasons.includes(item.eligibilityReason)) ||
+        detail.audit.some((event) => event.eventType === 'challenge_delivery_failed' || event.safeDetails?.reason === 'listing_owned'),
+      `${key} must retain an actionable question or controlled review reason`);
+      assert.equal((await getAccountById(`integrated-${key}`))?.listingId, null);
+      assert.ok(!JSON.stringify(detail).includes('synthetic-raw-provider-body'));
+      assert.ok(!JSON.stringify(detail).includes('private-destination@example.test'));
+    }
+
+    // Snapshot every participating row so a failure after invalidation/redaction
+    // must restore private values, metadata, timestamps, ownership and audit.
+    async function snapshot(claimId: string, accountId: string) {
+      return {
+        claim: await query('SELECT * FROM business_ownership_claims WHERE id=$1', [claimId]),
+        evidence: await query('SELECT * FROM business_claim_evidence WHERE claim_id=$1 ORDER BY id', [claimId]),
+        challenges: await query('SELECT * FROM business_claim_challenges WHERE claim_id=$1 ORDER BY id', [claimId]),
+        audit: await query('SELECT * FROM business_claim_audit_events WHERE claim_id=$1 ORDER BY id', [claimId]),
+        account: await query('SELECT * FROM accounts WHERE id=$1', [accountId]),
+      };
+    }
+    const rollback = await createBusinessClaim('integrated-rescan-rollback', 'integrated-rescan-rollback');
+    const oldDecision = await decisionFor('rescan-rollback');
+    await saveResearchDecision(rollback.id, oldDecision);
+    const oldEvidence = (await getCurrentClaimForAccount('integrated-rescan-rollback'))!.evidence[0];
+    await sendClaimChallenge('integrated-rescan-rollback', rollback.id, oldEvidence.id, fakeDelivery);
+    await query("UPDATE business_ownership_claims SET status='needs_review' WHERE id=$1", [rollback.id]);
+    const beforeRescan = await snapshot(rollback.id, 'integrated-rescan-rollback');
+    await query(`CREATE FUNCTION fail_integrated_rescan() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN IF NEW.event_type='research_completed' THEN RAISE EXCEPTION 'synthetic rescan audit failure'; END IF; RETURN NEW; END $$`);
+    await query('CREATE TRIGGER fail_integrated_rescan BEFORE INSERT ON business_claim_audit_events FOR EACH ROW EXECUTE FUNCTION fail_integrated_rescan()');
+    try { await expectReject(() => saveResearchDecision(rollback.id, oldDecision), 'synthetic rescan audit failure'); }
+    finally {
+      await query('DROP TRIGGER fail_integrated_rescan ON business_claim_audit_events');
+      await query('DROP FUNCTION fail_integrated_rescan()');
+    }
+    assert.deepEqual(await snapshot(rollback.id, 'integrated-rescan-rollback'), beforeRescan, 'Failed rescan restores all old evidence, challenge and claim rows');
+    await saveResearchDecision(rollback.id, oldDecision);
+    const rescanned = await getAdminClaimDetail(rollback.id);
+    assert.equal(rescanned?.claim.selectedEvidenceId, null);
+    assert.equal(rescanned?.evidence.find((item) => item.id === oldEvidence.id)?.isEligible, false);
+    assert.ok(rescanned?.challenges.every((item) => item.status === 'expired'));
+    await adminDecideClaim(rollback.id, 'approve', 'Synthetic administrator rollback fixture');
+    const beforeRedaction = await snapshot(rollback.id, 'integrated-rescan-rollback');
+    await query(`CREATE FUNCTION fail_integrated_redaction() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN IF NEW.ai_summary IS NULL AND OLD.ai_summary IS NOT NULL THEN RAISE EXCEPTION 'synthetic redaction final-write failure'; END IF; RETURN NEW; END $$`);
+    await query('CREATE TRIGGER fail_integrated_redaction BEFORE UPDATE ON business_ownership_claims FOR EACH ROW EXECUTE FUNCTION fail_integrated_redaction()');
+    try { await expectReject(() => redactBusinessClaim(rollback.id, 'Synthetic authorized deletion fixture'), 'synthetic redaction final-write failure'); }
+    finally {
+      await query('DROP TRIGGER fail_integrated_redaction ON business_ownership_claims');
+      await query('DROP FUNCTION fail_integrated_redaction()');
+    }
+    assert.deepEqual(await snapshot(rollback.id, 'integrated-rescan-rollback'), beforeRedaction, 'Failed redaction restores private evidence, challenge secrets and audit');
+    await redactBusinessClaim(rollback.id, 'Synthetic authorized deletion fixture');
+    assert.equal((await getAccountById('integrated-rescan-rollback'))?.listingId, 'integrated-rescan-rollback');
+    assert.ok((await query('SELECT contact_value,contact_hash FROM business_claim_evidence WHERE claim_id=$1', [rollback.id]))
+      .every((row) => row.contact_value === null && row.contact_hash === null));
+    console.log('PASS integrated fake Resend/Telnyx activation, seven review outcomes, persistence citation gate, rescan/redaction rollback');
+  } finally {
+    for (const key of Object.keys(process.env)) if (!(key in originalEnvironment)) delete process.env[key];
+    Object.assign(process.env, originalEnvironment);
+  }
+}
+
 async function claimantRouteTests() {
   const { NextRequest } = await import('next/server');
   const { createAccountToken } = await import('../src/lib/accounts');
@@ -866,6 +1059,7 @@ async function runDisposable() {
     } finally { await migrationCheck.query('ROLLBACK'); migrationCheck.release(); }
     console.log('PASS recorded migration upgrade, JSON array constraints, and invalid legacy data preservation');
     await main();
+    await integratedWorkflowTests();
     await lifecycleTests();
     await claimantRouteTests();
     await adminRouteTests();

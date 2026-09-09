@@ -26,7 +26,7 @@ export async function startSmsVerification(
   if (!configured(input)) throw new Error('Verification delivery is not configured');
   try {
     const result = await fetchImpl('https://api.telnyx.com/v2/verifications/sms', {
-      method: 'POST', headers: headers(input.apiKey),
+      method: 'POST', headers: headers(input.apiKey), signal: AbortSignal.timeout(15_000),
       body: JSON.stringify({ phone_number: input.phoneNumber, verify_profile_id: input.verifyProfileId }),
     });
     if (!result.ok) throw new Error('provider rejected request');
@@ -49,7 +49,7 @@ export async function checkSmsVerification(
     const result = await fetchImpl(
       `https://api.telnyx.com/v2/verifications/by_phone_number/${encodeURIComponent(input.phoneNumber)}/actions/verify`,
       {
-        method: 'POST', headers: headers(input.apiKey),
+        method: 'POST', headers: headers(input.apiKey), signal: AbortSignal.timeout(15_000),
         body: JSON.stringify({ code: input.code, verify_profile_id: input.verifyProfileId }),
       },
     );

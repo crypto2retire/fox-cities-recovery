@@ -1,6 +1,7 @@
 // Regression checks for identity, quote, PII, and review trust boundaries.
 import * as policy from '../src/lib/access-control';
 import { sanitizeReview } from '../src/lib/fraud-detection';
+import { decideClaimResearch, type ClaimResearchResult } from '../src/lib/business-claim-policy';
 
 let pass = 0;
 let fail = 0;
@@ -30,14 +31,22 @@ check(
   policy.publicRegistrationListingId('business', 'contractor_a') === null,
   'public registration cannot attach a business listing',
 );
-const challengeRequest = { evidenceId: 'evidence_1' };
-check(!('destination' in challengeRequest), 'challenge request accepts evidence id, not destination');
+const syntheticResearch: ClaimResearchResult = {
+  confidence: 'high', conflicts: [], contacts: [{ type: 'email', value: 'fixture@example.test',
+    sourceType: 'website', sourceUrl: 'https://official.example.test/contact', official: true }],
+};
+check(decideClaimResearch(syntheticResearch, []).status === 'needs_review', 'ownership claim cannot advance from model-only evidence');
+check(decideClaimResearch({ ...syntheticResearch, destination: 'claimant@example.test' } as ClaimResearchResult, []).status === 'needs_review',
+  'claimant destination injection cannot replace grounded evidence');
+check(decideClaimResearch({ ...syntheticResearch, confidence: 'medium' }, [{ url: 'https://official.example.test/contact' }]).status === 'needs_review',
+  'grounded but uncertain ownership remains under review');
 check(policy.quoteActor(consumer, quote)?.kind === 'consumer', 'quote owner can access the thread');
 check(
   policy.quoteActor(selectedBusiness, quote)?.contractorId === 'contractor_a',
   'selected linked business can access the thread',
 );
 check(policy.quoteActor(unverifiedBusiness, quote) === null, 'unverified listing claim cannot access the thread');
+check(policy.quoteActor({ ...selectedBusiness, listingId: null }, quote) === null, 'verified status without listing linkage grants no quote access');
 check(policy.quoteActor(unrelatedBusiness, quote) === null, 'unrelated business cannot access the thread');
 check(policy.canReleasePiiTo(quote, 'contractor_a'), 'PII can be released to a selected business');
 check(!policy.canReleasePiiTo(quote, 'contractor_z'), 'PII cannot be released to an unselected business');

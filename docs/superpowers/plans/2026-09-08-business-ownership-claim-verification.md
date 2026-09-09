@@ -742,7 +742,7 @@ Confirm there are no secrets, real contact destinations, provider response bodie
 
 - [ ] **Step 5: Run configured staging smoke checks only after credentials are supplied**
 
-Apply migration `0013` to the staging database, exercise one authorized Resend test destination and one authorized Telnyx test destination, verify both claims activate, verify an uncertain fake/review case reaches the admin queue, and inspect logs for redaction. If any required staging credential or authorized test destination is unavailable, report that layer as unverified rather than using invented data.
+Apply every pending migration through `0016` to the staging database after the duplicate-owner preflight; `0013` creates claims, `0014` enforces evidence ownership and SMS hash constraints, `0015` preserves research metadata, and `0016` requires question arrays. Invalid existing records must stop migration for explicit review without automatic repair. Exercise one authorized Resend test destination and one authorized Telnyx test destination, verify both claims activate, verify an uncertain fake/review case reaches the admin queue, and inspect logs for redaction. If any required staging credential or authorized test destination is unavailable, report that layer as unverified rather than using invented data. Provider send/check requests have a 15-second abort deadline; this is application policy, not a delivery guarantee.
 
 - [ ] **Step 6: Commit final test/documentation changes**
 

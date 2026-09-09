@@ -121,7 +121,7 @@ function validateAudit(event: SafeClaimAuditInput) {
       (key === 'status' && ['pending_research', 'researching', 'challenge_pending', 'needs_review', 'pending', 'sent', 'verified', 'rejected', 'expired', 'failed', 'attempts_exceeded'].includes(String(value))) ||
       (key === 'action' && ['approve', 'reject', 'redact'].includes(String(value))) ||
       (key === 'channel' && ['email', 'sms'].includes(String(value))) ||
-      (key === 'reason' && ['listing_owned', 'ownership_race', 'account_changed'].includes(String(value)));
+      (key === 'reason' && ['listing_owned', 'competing_claim', 'ownership_race', 'account_changed'].includes(String(value)));
     if (!valid) throw new Error('Invalid safe audit details');
   }
 }
@@ -326,10 +326,18 @@ export async function createBusinessClaim(accountId: string, contractorId: strin
       const active = await client.query(`SELECT id FROM business_ownership_claims WHERE account_id=$1
         AND status IN ('pending_research','researching','challenge_pending','needs_review','failed')`, [accountId]);
       if (active.rowCount) throw new Error('Account already has an active claim');
-      if (!(await client.query('SELECT id FROM contractors WHERE id=$1', [contractorId])).rowCount) throw new Error('Listing not found');
+      // Serialize submissions with other submissions and final activation on
+      // this listing, so only the first uncontested claim can start research.
+      if (!(await client.query('SELECT id FROM contractors WHERE id=$1 FOR UPDATE', [contractorId])).rowCount) throw new Error('Listing not found');
+      const owned = (await client.query(`SELECT 1 FROM accounts WHERE listing_id=$1 AND role='business'
+        AND verification_status='verified' AND id<>$2`, [contractorId, accountId])).rowCount;
+      const competing = (await client.query(`SELECT 1 FROM business_ownership_claims WHERE contractor_id=$1 AND account_id<>$2
+        AND status IN ('pending_research','researching','challenge_pending','needs_review','failed')`, [contractorId, accountId])).rowCount;
+      const status = owned || competing ? 'needs_review' : 'pending_research';
       const id = randomUUID();
-      await client.query('INSERT INTO business_ownership_claims (id,account_id,contractor_id) VALUES ($1,$2,$3)', [id, accountId, contractorId]);
-      await audit(client, id, { actorType: 'account', actorId: accountId, eventType: 'claim_created', safeDetails: { status: 'pending_research' } });
+      await client.query('INSERT INTO business_ownership_claims (id,account_id,contractor_id,status) VALUES ($1,$2,$3,$4)', [id, accountId, contractorId, status]);
+      await audit(client, id, { actorType: 'account', actorId: accountId, eventType: 'claim_created', safeDetails: { status,
+        ...(owned ? { reason: 'listing_owned' } : competing ? { reason: 'competing_claim' } : {}) } });
     });
   } catch (error) {
     if (isUnique(error, 'uq_active_claim_per_account')) throw new Error('Account already has an active claim');
