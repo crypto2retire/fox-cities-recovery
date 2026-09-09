@@ -35,12 +35,15 @@ export default function AdminDashboard() {
 
   return (
     <div className="max-w-5xl mx-auto px-4 py-8">
-      <div className="flex items-center justify-between mb-8">
+      <div className="flex flex-wrap items-center justify-between gap-4 mb-8">
         <div>
           <h1 className="text-3xl font-extrabold">Admin Dashboard</h1>
           <p className="text-gray-500 mt-1">{contractors.length} contractors · {reviews.length} reviews</p>
         </div>
-        <div className="flex gap-3">
+        <div className="flex flex-wrap gap-3">
+          <Link href="/admin/business-claims" className="bg-blue-700 hover:bg-blue-800 text-white font-semibold py-2 px-4 rounded-lg text-sm transition-colors">
+            Ownership Claims
+          </Link>
           <Link href="/admin/contractors/new" className="btn-primary text-sm">
             + Add Contractor
           </Link>

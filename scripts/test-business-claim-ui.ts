@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import { claimPanelState, canLoadAccountQuotes } from '../src/components/BusinessClaimPanel';
 import type { BusinessClaimStatus, ClaimantSafeClaim } from '../src/lib/types';
+import { claimQueueLabel } from '../src/app/admin/(protected)/business-claims/page';
+
+assert.equal(claimQueueLabel('needs_review'), 'Administrator review needed');
+assert.equal(claimQueueLabel('failed'), 'Research or delivery failed');
+assert.equal(claimQueueLabel('challenge_pending'), 'Waiting for contact verification');
+assert.equal(claimQueueLabel('verified'), 'Verified');
+assert.equal(claimQueueLabel('rejected'), 'Rejected');
 
 // Synthetic state fixtures only; no provider requests or persisted records.
 function claim(status: BusinessClaimStatus): ClaimantSafeClaim {
@@ -42,4 +49,4 @@ assert.equal(canLoadAccountQuotes({ role: 'consumer', listingId: null, verificat
 assert.equal(canLoadAccountQuotes({ role: 'business', listingId: 'test-listing', verificationStatus: 'unverified' }), false);
 assert.equal(canLoadAccountQuotes({ role: 'business', listingId: null, verificationStatus: 'verified' }), false);
 assert.equal(canLoadAccountQuotes({ role: 'business', listingId: 'test-listing', verificationStatus: 'verified' }), true);
-console.log('Claimant state, eligible contact filtering, and account quote gating tests passed.');
+console.log('Admin queue labels, claimant state, eligible contact filtering, and account quote gating tests passed.');
