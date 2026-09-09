@@ -65,7 +65,7 @@ export default function PrivacyPage() {
             <li>• Your account name and email address</li>
             <li>• Your password, stored as a one-way password hash</li>
             <li>• Your project description and the businesses you selected</li>
-            <li>• Project contact details you provide, such as your name, email, phone number, and address</li>
+            <li>• Project contact details you provide: your name, email, and phone number</li>
             <li>• Messages, hiring selection, and job-status confirmations</li>
           </ul>
           <p className="text-xs text-gray-400">
