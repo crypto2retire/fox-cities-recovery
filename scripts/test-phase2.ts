@@ -9,7 +9,7 @@ loadLocalEnv();
 process.env.SESSION_SECRET = process.env.SESSION_SECRET || "test-session-secret-64-hex-chars-for-local-tests";
 
 import { hashPassword, verifyPassword, createAccountToken, verifyAccountToken, createAccount, getAccountByEmail } from '../src/lib/accounts';
-import { createQuoteRequest, getQuoteMessages, addQuoteMessage, updateQuoteStatus, releasePiiTo, getQuoteRequestsForConsumer, getQuoteRequestsForBusiness, QUOTE_CAP } from '../src/lib/quotes';
+import { createQuoteRequest, getQuoteMessages, addQuoteMessage, updateQuoteStatus, hireContractor, releasePiiTo, getQuoteRequestsForConsumer, getQuoteRequestsForBusiness, QUOTE_CAP } from '../src/lib/quotes';
 import { getContractors } from '../src/lib/data-store';
 
 let pass = 0;
@@ -68,8 +68,10 @@ async function main() {
 
   // 5. Status pipeline
   check((await updateQuoteStatus(quote.id, 'quoted'))?.status === 'quoted', 'advance to quoted');
-  check((await updateQuoteStatus(quote.id, 'hired'))?.status === 'hired', 'advance to hired');
-  await updateQuoteStatus(quote.id, 'done');
+  check((await hireContractor(quote.id, ids[0]))?.status === 'hired', 'advance to hired with explicit business');
+  let prevented = false;
+  try { await updateQuoteStatus(quote.id, 'scheduled'); } catch { prevented = true; }
+  check(prevented, 'scheduling requires a confirmed Hub appointment');
 
   // 6. PII release
   const released = await releasePiiTo(quote.id, ids[0]);

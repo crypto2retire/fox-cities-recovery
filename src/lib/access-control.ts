@@ -50,6 +50,18 @@ export function canReleasePiiTo(quote: QuoteAccessRecord, contractorId: string):
   return quote.businessIds.includes(contractorId);
 }
 
+/** Booking releases an address and photos only to the business the customer hired. */
+export function canBookQuote(
+  account: AccountActor,
+  quote: QuoteAccessRecord & { releasedTo: string[]; status: string },
+): boolean {
+  const actor = quoteActor(account, quote);
+  const hired = quote.hiredContractorId;
+  return Boolean(actor && hired && quote.businessIds.includes(hired) &&
+    quote.releasedTo.includes(hired) && ['hired', 'scheduled', 'done'].includes(quote.status) &&
+    (actor.kind === 'consumer' || actor.contractorId === hired));
+}
+
 export function canSubmitVerifiedReview(
   account: AccountActor,
   quote: QuoteAccessRecord,

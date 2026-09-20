@@ -10,6 +10,8 @@ import {
   confirmQuoteCompleted,
 } from '@/lib/quotes';
 import { canReleasePiiTo, quoteActor } from '@/lib/access-control';
+import { BookingError } from '@/lib/booking-contract';
+import { bookingError } from '../_access';
 
 export const dynamic = 'force-dynamic';
 
@@ -119,20 +121,24 @@ export async function PATCH(
     if (!canReleasePiiTo(quote, contractorId)) {
       return NextResponse.json({ error: 'Choose one of the businesses on this request.' }, { status: 400 });
     }
-    const updated = await hireContractor(id, contractorId);
-    return NextResponse.json(updated);
+    try {
+      const updated = await hireContractor(id, contractorId);
+      return NextResponse.json(updated);
+    } catch (error) { return bookingError(error); }
   }
 
   if (status === 'quoted' && actor.kind === 'business') {
-    return NextResponse.json(await updateQuoteStatus(id, 'quoted'));
+    try { const updated = await updateQuoteStatus(id, 'quoted'); return NextResponse.json({id:updated?.id,status:updated?.status}); }
+    catch (error) { return bookingError(error); }
   }
 
-  if (status === 'scheduled' && actor.kind === 'business' && quote.hiredContractorId === actor.contractorId) {
-    return NextResponse.json(await updateQuoteStatus(id, 'scheduled'));
+  if (status === 'scheduled') {
+    return bookingError(new BookingError(409, 'Choose an available appointment through online scheduling. A confirmed Hub booking is required.'));
   }
 
   if (status === 'done' && actor.kind === 'business' && quote.hiredContractorId === actor.contractorId) {
-    return NextResponse.json(await confirmQuoteCompleted(id, actor.contractorId));
+    try { const updated = await confirmQuoteCompleted(id, actor.contractorId); return NextResponse.json({id:updated?.id,status:updated?.status}); }
+    catch (error) { return bookingError(error); }
   }
 
   return NextResponse.json({ error: 'This account cannot make that status change.' }, { status: 403 });

@@ -6,6 +6,7 @@ import {
   getQuoteRequestsForBusiness,
 } from '@/lib/quotes';
 import { rateLimit } from '@/lib/rate-limit';
+import { parseJobDetails } from '@/lib/booking-contract';
 
 export const dynamic = 'force-dynamic';
 
@@ -31,6 +32,9 @@ export async function POST(request: NextRequest) {
     const service = String(body?.service ?? '').trim();
     const businessIds: string[] = Array.isArray(body?.businessIds) ? body.businessIds.map(String) : [];
     if (!service) return NextResponse.json({ error: 'Describe the service you need.' }, { status: 400 });
+    if (service.length > 200 || typeof (body.description ?? '') !== 'string' || String(body.description ?? '').length > 2000) {
+      return NextResponse.json({ error: 'Use up to 200 characters for the service and 2,000 for the description.' }, { status: 400 });
+    }
 
     const quote = await createQuoteRequest({
       consumerId: session.accountId,
@@ -41,6 +45,7 @@ export async function POST(request: NextRequest) {
       consumerName: body?.consumerName ?? null,
       consumerEmail: body?.consumerEmail ?? null,
       consumerPhone: body?.consumerPhone ?? null,
+      jobDetails: parseJobDetails(body.jobDetails),
     });
     return NextResponse.json(quote, { status: 201 });
   } catch (err) {

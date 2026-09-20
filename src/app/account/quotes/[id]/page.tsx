@@ -3,6 +3,8 @@
 import { useEffect, useState, useRef } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
+import { QuotePhotos } from "@/components/QuotePhotos";
+import { QuoteBookingPanel } from "@/components/QuoteBookingPanel";
 
 interface Quote {
   id: string;
@@ -14,6 +16,7 @@ interface Quote {
   releasedTo?: string[];
   hiredContractorId?: string | null;
   hiredByMe?: boolean;
+  releasedToMe?: boolean;
   businessCompletedAt?: string | null;
 }
 
@@ -41,6 +44,7 @@ export default function QuoteDetailPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [actionError, setActionError] = useState("");
   const [actor, setActor] = useState<"consumer" | "business" | null>(null);
   const [businessNames, setBusinessNames] = useState<Record<string, string>>({});
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -97,13 +101,18 @@ export default function QuoteDetailPage() {
   const setStatus = async (status: string, contractorId?: string) => {
     if (!quote || busy) return;
     setBusy(true);
-    await fetch(`/api/quotes/${id}`, {
+    setActionError("");
+    try {
+    const response = await fetch(`/api/quotes/${id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ status, contractorId }),
     });
-    setBusy(false);
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "The request could not be updated.");
     load();
+    } catch (error) { setActionError(error instanceof Error ? error.message : "The request could not be updated."); }
+    finally { setBusy(false); }
   };
 
   if (loading) return <div className="max-w-3xl mx-auto px-4 py-16 text-center text-gray-500">Loading…</div>;
@@ -141,17 +150,18 @@ export default function QuoteDetailPage() {
             </div>
           </div>
         )}
-        {actor === "business" && quote.hiredByMe && quote.status === "hired" && (
-          <button onClick={() => setStatus("scheduled")} disabled={busy} className="btn-primary text-sm mt-3">
-            Mark work as scheduled
-          </button>
-        )}
         {actor === "business" && quote.hiredByMe && quote.status === "scheduled" && (
           <button onClick={() => setStatus("done")} disabled={busy} className="btn-primary text-sm mt-3">
             Confirm work completed
           </button>
         )}
       </div>
+
+      {actionError && <p role="alert" className="text-red-700 text-sm mb-4">{actionError}</p>}
+      {(actor === "consumer" || quote.releasedToMe) &&
+        <QuotePhotos quoteId={id} canUpload={actor === "consumer" && !["scheduled","done"].includes(quote.status)} />}
+      {((actor === "consumer" && quote.hiredContractorId) || quote.hiredByMe) &&
+        <QuoteBookingPanel quoteId={id} onConfirmed={load} />}
 
       {/* Messages */}
       <div className="bg-white rounded-xl shadow-sm border overflow-hidden">

@@ -1,4 +1,4 @@
-import { Pool } from 'pg';
+import { Pool, type PoolClient } from 'pg';
 
 // PostgreSQL connection pool (lazy singleton).
 // DATABASE_URL is provided by Railway (internal) and by local .env.local.
@@ -32,4 +32,17 @@ export async function query<T = Record<string, unknown>>(
 ): Promise<T[]> {
   const result = await getPool().query(text, params);
   return result.rows as T[];
+}
+
+export async function withTransaction<T>(work: (client: PoolClient) => Promise<T>): Promise<T> {
+  const client = await getPool().connect();
+  try {
+    await client.query('BEGIN');
+    const result = await work(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally { client.release(); }
 }

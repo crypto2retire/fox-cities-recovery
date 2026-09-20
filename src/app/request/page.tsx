@@ -38,6 +38,9 @@ function RequestForm() {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
+  const [jobDetails, setJobDetails] = useState({ address:'', city:'', state:'', zip:'' });
+  const [photos, setPhotos] = useState<File[]>([]);
+  const [savedId, setSavedId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -66,6 +69,9 @@ function RequestForm() {
     setBusy(true);
     setError(null);
 
+    try {
+    let quoteId = savedId;
+    if (!quoteId) {
     const res = await fetch("/api/quotes", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -77,16 +83,24 @@ function RequestForm() {
         consumerEmail: email || null,
         consumerPhone: phone || null,
         consumerHandle: name || "Local resident",
+        jobDetails,
       }),
     });
     const data = await res.json();
     if (!res.ok) {
-      setError(data.error || "Failed to submit. You may need to sign in first.");
-      if (res.status === 401) router.push("/account");
-    } else {
-      router.push(`/account/quotes/${data.id}`);
+      throw new Error(data.error || "Failed to submit. Sign in before trying again.");
     }
-    setBusy(false);
+    quoteId = data.id; setSavedId(quoteId);
+    }
+    for (const photo of photos) {
+      const body = new FormData(); body.append('photo', photo);
+      const uploaded = await fetch(`/api/quotes/${quoteId}/photos`, {method:'POST',body});
+      const result = await uploaded.json();
+      if (!uploaded.ok) throw new Error(result.error || 'Your request is saved, but a photo could not be uploaded. Retry or choose another photo.');
+    }
+    router.push(`/account/quotes/${quoteId}`);
+    } catch (error) { setError(error instanceof Error ? error.message : 'Could not submit the request. Please try again.'); }
+    finally { setBusy(false); }
   };
 
   if (loading) return <div className="max-w-2xl mx-auto px-4 py-16 text-center text-muted">Loading…</div>;
@@ -101,6 +115,7 @@ function RequestForm() {
       </p>
 
       <form onSubmit={submit} className="space-y-5">
+        <fieldset disabled={busy || !!savedId} className="space-y-5">
         <div className="card !p-5 space-y-4">
           <div>
             <label className="block text-sm font-semibold mb-1.5">What do you need help with? *</label>
@@ -115,6 +130,7 @@ function RequestForm() {
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               rows={3}
+              maxLength={2000}
               placeholder="e.g. Roof damage from the tornado, shingles missing over the garage, ~1,200 sq ft"
               className="w-full rounded-xl border border-gray-300 px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500 focus:border-brand-500 resize-y"
             />
@@ -156,7 +172,24 @@ function RequestForm() {
           </div>
         </div>
 
-        {error && <p className="text-red-600 text-sm bg-red-50 border border-red-200 rounded-xl p-3">{error}</p>}
+        <div className="card !p-5 space-y-3">
+          <p className="text-sm font-semibold">Service address (optional until booking)</p>
+          {(['address','city','state','zip'] as const).map(key => <label key={key} className="block text-sm">
+            {{address:'Street address',city:'City',state:'State',zip:'ZIP code'}[key]}
+            <input value={jobDetails[key]} maxLength={key==='address'?500:120} className="input mt-1"
+              onChange={event=>setJobDetails(current=>({...current,[key]:event.target.value}))} />
+          </label>)}
+        </div>
+        </fieldset>
+        <div className="card !p-5 space-y-2">
+          <label htmlFor="job-photos" className="block text-sm font-semibold">Job photos (optional)</label>
+          <p className="text-sm text-muted">Up to 12 JPEG, PNG, or WebP photos, 5 MB each. Shared with businesses when you release your details and included with your appointment.</p>
+          <input id="job-photos" type="file" multiple accept="image/jpeg,image/png,image/webp" disabled={busy}
+            onChange={event=>{ const files=Array.from(event.target.files ?? []); if(files.length>12 || files.some(file=>file.size>5*1024*1024)) {setError('Choose up to 12 photos, no larger than 5 MB each.'); event.target.value='';setPhotos([]);} else {setPhotos(files);setError(null);} }} />
+          {photos.length>0 && <p className="text-sm">{photos.length} photos selected</p>}
+        </div>
+        {savedId && <p className="text-sm">Your request is saved. Retry uploads here, or <a className="underline" href={`/account/quotes/${savedId}`}>open your saved request</a>.</p>}
+        {error && <p role="alert" className="text-red-600 text-sm bg-red-50 border border-red-200 rounded-xl p-3">{error}</p>}
         <button type="submit" disabled={busy} className="btn-primary w-full text-base">
           {busy ? "Submitting…" : "Request Quotes"}
         </button>

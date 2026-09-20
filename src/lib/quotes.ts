@@ -8,7 +8,9 @@
 //     *exposed* to a business after the consumer explicitly releases it.
 //   - Message bodies may contain no PII by convention; the UI guides users away from it.
 import crypto from 'crypto';
-import { query } from './db';
+import type { PoolClient } from 'pg';
+import { query, withTransaction } from './db';
+import { BookingError, parseJobDetails, type JobDetails } from './booking-contract';
 
 export const QUOTE_CAP = 3; // max businesses per request (the 3-quote cap)
 
@@ -29,6 +31,7 @@ interface QuoteRow {
   consumer_hired_at: Date | null;
   business_completed_at: Date | null;
   created_at: Date;
+  job_details?: JobDetails;
 }
 
 interface QuoteBusinessRow {
@@ -68,6 +71,7 @@ function toQuote(row: QuoteRow, businessIds: string[]): QuoteRequest {
     hiredContractorId: row.hired_contractor_id,
     consumerHiredAt: row.consumer_hired_at ? new Date(row.consumer_hired_at).toISOString() : null,
     businessCompletedAt: row.business_completed_at ? new Date(row.business_completed_at).toISOString() : null,
+    jobDetails: parseJobDetails(row.job_details),
   };
 }
 
@@ -87,6 +91,7 @@ export interface QuoteRequest {
   hiredContractorId: string | null;
   consumerHiredAt: string | null;
   businessCompletedAt: string | null;
+  jobDetails?: JobDetails;
 }
 
 export interface QuoteMessage {
@@ -107,6 +112,7 @@ export interface CreateQuoteInput {
   consumerName?: string | null;
   consumerEmail?: string | null;
   consumerPhone?: string | null;
+  jobDetails?: JobDetails;
 }
 
 export async function createQuoteRequest(input: CreateQuoteInput): Promise<QuoteRequest> {
@@ -117,11 +123,11 @@ export async function createQuoteRequest(input: CreateQuoteInput): Promise<Quote
   const rows = await query<QuoteRow>(
     `INSERT INTO quote_requests (
        id, consumer_id, consumer_handle, service, description, status,
-       consumer_name, consumer_email, consumer_phone
-     ) VALUES ($1, $2, $3, $4, $5, 'requested', $6, $7, $8)
+       consumer_name, consumer_email, consumer_phone, job_details
+     ) VALUES ($1, $2, $3, $4, $5, 'requested', $6, $7, $8, $9)
      RETURNING *`,
     [id, input.consumerId, input.consumerHandle, input.service, input.description ?? null,
-     input.consumerName ?? null, input.consumerEmail ?? null, input.consumerPhone ?? null]
+     input.consumerName ?? null, input.consumerEmail ?? null, input.consumerPhone ?? null, JSON.stringify(parseJobDetails(input.jobDetails))]
   );
 
   for (const cid of ids) {
@@ -134,10 +140,12 @@ export async function createQuoteRequest(input: CreateQuoteInput): Promise<Quote
   return toQuote(rows[0], ids);
 }
 
-export async function getQuoteRequest(id: string): Promise<QuoteRequest | null> {
-  const rows = await query<QuoteRow>('SELECT * FROM quote_requests WHERE id = $1', [id]);
+export async function getQuoteRequest(id: string, client?: PoolClient): Promise<QuoteRequest | null> {
+  const run = async <T>(sql: string, params: unknown[]) => client
+    ? (await client.query(sql, params)).rows as T[] : query<T>(sql, params);
+  const rows = await run<QuoteRow>('SELECT * FROM quote_requests WHERE id = $1', [id]);
   if (!rows.length) return null;
-  const biz = await query<QuoteBusinessRow>(
+  const biz = await run<QuoteBusinessRow>(
     'SELECT contractor_id FROM quote_request_businesses WHERE quote_request_id = $1', [id]
   );
   return toQuote(rows[0], biz.map((b) => b.contractor_id));
@@ -170,32 +178,47 @@ export async function getQuoteRequestsForBusiness(contractorId: string): Promise
 }
 
 export async function updateQuoteStatus(id: string, status: QuoteStatus): Promise<QuoteRequest | null> {
-  await query('UPDATE quote_requests SET status = $1 WHERE id = $2', [status, id]);
+  await withTransaction(async client => {
+    const current = (await client.query<QuoteRow>('SELECT * FROM quote_requests WHERE id=$1 FOR UPDATE', [id])).rows[0];
+    if (!current) return;
+    if (status !== 'quoted' || !['requested','quoted'].includes(current.status) || current.hired_contractor_id) {
+      throw new BookingError(409, 'This request has moved forward. Refresh it before making changes.');
+    }
+    await client.query("UPDATE quote_requests SET status='quoted' WHERE id=$1", [id]);
+  });
   return getQuoteRequest(id);
 }
 
 export async function hireContractor(id: string, contractorId: string): Promise<QuoteRequest | null> {
-  const current = await getQuoteRequest(id);
-  if (!current || !current.businessIds.includes(contractorId)) return null;
-  const released = new Set(current.releasedTo);
-  released.add(contractorId);
-  await query(
+  await withTransaction(async client => {
+    const current = (await client.query<QuoteRow>('SELECT * FROM quote_requests WHERE id=$1 FOR UPDATE', [id])).rows[0];
+    const selected = (await client.query('SELECT 1 FROM quote_request_businesses WHERE quote_request_id=$1 AND contractor_id=$2', [id, contractorId])).rowCount;
+    if (!current || !selected) throw new BookingError(404, 'Selected business not found.');
+    if (current.hired_contractor_id === contractorId && ['hired','scheduled','done'].includes(current.status)) return;
+    const booking = (await client.query('SELECT 1 FROM quote_hub_bookings WHERE quote_request_id=$1 AND state IN (\'pending\',\'confirmed\')', [id])).rowCount;
+    if (booking || !['requested','quoted','hired'].includes(current.status)) throw new BookingError(409, 'This request already has an appointment. Contact the business to make changes.');
+    const released = new Set<string>(JSON.parse(current.released_to || '[]'));
+    released.add(contractorId);
+    await client.query(
     `UPDATE quote_requests
         SET status = 'hired', hired_contractor_id = $1, consumer_hired_at = now(),
             business_completed_at = NULL, released_to = $2
       WHERE id = $3`,
     [contractorId, JSON.stringify(Array.from(released)), id],
-  );
+    );
+  });
   return getQuoteRequest(id);
 }
 
 export async function confirmQuoteCompleted(id: string, contractorId: string): Promise<QuoteRequest | null> {
-  const current = await getQuoteRequest(id);
-  if (!current || current.hiredContractorId !== contractorId) return null;
-  await query(
-    `UPDATE quote_requests SET status = 'done', business_completed_at = now() WHERE id = $1`,
-    [id],
-  );
+  await withTransaction(async client => {
+    const current = (await client.query<QuoteRow>('SELECT * FROM quote_requests WHERE id=$1 FOR UPDATE', [id])).rows[0];
+    if (!current || current.hired_contractor_id !== contractorId) throw new BookingError(403, 'Only the hired business can complete this request.');
+    if (current.status === 'done') return;
+    const pending = (await client.query("SELECT 1 FROM quote_hub_bookings WHERE quote_request_id=$1 AND state='pending'", [id])).rowCount;
+    if (pending || current.status !== 'scheduled') throw new BookingError(409, 'Confirm the appointment before marking work complete.');
+    await client.query("UPDATE quote_requests SET status='done', business_completed_at=now() WHERE id=$1", [id]);
+  });
   return getQuoteRequest(id);
 }
 
@@ -234,12 +257,15 @@ export async function getCompletedTransactionsForConsumer(
 
 /** Consumer releases their PII to ONE specific business. Idempotent. */
 export async function releasePiiTo(id: string, contractorId: string): Promise<QuoteRequest | null> {
-  const current = await getQuoteRequest(id);
-  if (!current || !current.businessIds.includes(contractorId)) return null;
-  const released = new Set(current.releasedTo);
-  released.add(contractorId);
-  await query('UPDATE quote_requests SET released_to = $1 WHERE id = $2',
-    [JSON.stringify(Array.from(released)), id]);
+  await withTransaction(async client => {
+    await client.query('SELECT id FROM quote_requests WHERE id=$1 FOR UPDATE',[id]);
+    const current = await getQuoteRequest(id,client);
+    if (!current || !current.businessIds.includes(contractorId)) throw new BookingError(400, 'Choose a selected business.');
+    const released = new Set(current.releasedTo);
+    released.add(contractorId);
+    await client.query('UPDATE quote_requests SET released_to = $1 WHERE id = $2',
+      [JSON.stringify(Array.from(released)), id]);
+  });
   return getQuoteRequest(id);
 }
 
