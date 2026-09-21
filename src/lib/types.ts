@@ -77,6 +77,7 @@ export type ContractorCategory =
   | 'structural-repair'
   | 'insurance-adjuster'
   | 'debris-removal'
+  | 'junk-removal'
   | 'other';
 
 export const CATEGORY_LABELS: Record<ContractorCategory, string> = {
@@ -93,6 +94,7 @@ export const CATEGORY_LABELS: Record<ContractorCategory, string> = {
   'structural-repair': 'Structural Repair',
   'insurance-adjuster': 'Insurance Adjuster',
   'debris-removal': 'Debris Removal',
+  'junk-removal': 'Junk Removal',
   'other': 'Other Services',
 };
 

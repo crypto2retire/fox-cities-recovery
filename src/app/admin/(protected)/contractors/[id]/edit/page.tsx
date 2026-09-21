@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import SpecialtyEvidenceEditor from '@/components/SpecialtyEvidenceEditor';
 import { useRouter, useParams } from "next/navigation";
 import { CATEGORY_LABELS, OWNERSHIP_LABELS } from "@/lib/types";
 import type { Contractor, ContractorCategory, OwnershipType } from "@/lib/types";
@@ -200,6 +201,7 @@ export default function EditContractorPage() {
           </button>
         </div>
       </form>
+      <SpecialtyEvidenceEditor id={id} />
     </div>
   );
 }
