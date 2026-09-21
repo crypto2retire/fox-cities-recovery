@@ -14,20 +14,22 @@ export default async function ContractorsPage({
   // Scan-on-search: if a real category/city returns nothing, run a grounded
   // market scan so the directory self-builds for cold markets. Any newly-scanned
   // contractors are persisted, so the full list below already includes them.
+  let contractors = await getContractors();
   let scanned = false;
   let scannedCategory: string | undefined;
-  if (params.q || params.category) {
+  if (params.q || params.category || params.city || params.state) {
     const outcome = await searchWithScan({
       q: params.q,
       category: params.category,
       city: params.city,
       state: params.state,
     });
+    contractors = outcome.results;
     scanned = outcome.scanned;
     scannedCategory = outcome.scannedCategory;
   }
 
-  const contractors = await getContractors();
+
   return (
     <ContractorList
       contractors={contractors}

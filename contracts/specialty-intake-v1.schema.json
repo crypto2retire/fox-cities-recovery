@@ -1,0 +1,280 @@
+{
+  "type": "object",
+  "properties": {
+    "intakeId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "sourceSite": {
+      "const": "junkremoval.net"
+    },
+    "zip": {
+      "type": "string",
+      "pattern": "^[0-9]{5}$"
+    },
+    "catalogRevision": {
+      "type": "string",
+      "maxLength": 100
+    },
+    "scope": {
+      "$ref": "#/$defs/scope"
+    },
+    "photoIds": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "format": "uuid"
+      },
+      "maxItems": 12
+    },
+    "volumeLowCy": {
+      "type": ["number", "null"],
+      "minimum": 0,
+      "maximum": 1000
+    },
+    "volumeHighCy": {
+      "type": ["number", "null"],
+      "minimum": 0,
+      "maximum": 1000
+    },
+    "price": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "status": {
+              "const": "available"
+            },
+            "lowCents": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "highCents": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "currency": {
+              "const": "USD"
+            },
+            "basis": {
+              "enum": ["regional", "company"]
+            },
+            "pricingRevision": {
+              "type": "string",
+              "maxLength": 100
+            },
+            "assumptions": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 500
+              },
+              "maxItems": 20
+            },
+            "exclusions": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 500
+              },
+              "maxItems": 20
+            }
+          },
+          "required": [
+            "status",
+            "lowCents",
+            "highCents",
+            "currency",
+            "basis",
+            "pricingRevision",
+            "assumptions",
+            "exclusions"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "status": {
+              "const": "unavailable"
+            },
+            "reason": {
+              "enum": ["no_rates", "scope_review", "stale_rates"]
+            }
+          },
+          "required": ["status", "reason"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "analysis": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "itemId": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              },
+              "quantity": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 100
+              }
+            },
+            "required": ["itemId", "quantity"],
+            "additionalProperties": false
+          },
+          "maxItems": 100
+        },
+        "unlisted": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "label": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 150
+              },
+              "quantity": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 100
+              }
+            },
+            "required": ["label", "quantity"],
+            "additionalProperties": false
+          },
+          "maxItems": 100
+        },
+        "questions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 250
+          },
+          "maxItems": 8
+        },
+        "conditions": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "heavy_items",
+              "hazardous_materials",
+              "special_disposal",
+              "unclear_scale",
+              "obstructed_view"
+            ]
+          },
+          "maxItems": 5
+        },
+        "requiresReview": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "items",
+        "unlisted",
+        "questions",
+        "conditions",
+        "requiresReview"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "intakeId",
+    "revision",
+    "sourceSite",
+    "zip",
+    "catalogRevision",
+    "scope",
+    "photoIds",
+    "volumeLowCy",
+    "volumeHighCy",
+    "price"
+  ],
+  "additionalProperties": false,
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://junkremoval.net/contracts/specialty-intake-v1.schema.json",
+  "$defs": {
+    "scope": {
+      "type": "object",
+      "properties": {
+        "selections": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "itemId": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              },
+              "quantity": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 100
+              }
+            },
+            "required": ["itemId", "quantity"],
+            "additionalProperties": false
+          },
+          "maxItems": 100
+        },
+        "unlisted": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "label": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 150
+              },
+              "quantity": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 100
+              }
+            },
+            "required": ["label", "quantity"],
+            "additionalProperties": false
+          },
+          "maxItems": 100
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "access": {
+          "type": "object",
+          "properties": {
+            "pickup": {
+              "enum": ["curbside", "inside"]
+            },
+            "stairs": {
+              "type": ["integer", "null"],
+              "minimum": 0,
+              "maximum": 20
+            },
+            "carry": {
+              "enum": ["under_50ft", "50_to_100ft", "over_100ft", "unknown"]
+            }
+          },
+          "required": ["pickup", "stairs", "carry"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["selections", "unlisted", "description", "access"],
+      "additionalProperties": false
+    }
+  }
+}

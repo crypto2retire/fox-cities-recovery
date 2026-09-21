@@ -2,38 +2,29 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { Inter } from "next/font/google";
 import "./globals.css";
+import {siteBrand} from "@/lib/site-brand";
 import AssistantWidget from "@/components/AssistantWidget";
 
 const inter = Inter({ subsets: ["latin"], display: "swap", variable: "--font-inter" });
 
 export const metadata: Metadata = {
-  title: "Fox Cities Recovery | Local Contractors & Tornado Relief",
-  description: "Free community resource connecting Fox Cities tornado victims with verified local contractors for every stage of recovery — cleanup, repair, rebuild, and new home construction in Menasha, Appleton, and surrounding areas.",
-  keywords: "tornado recovery, Menasha tornado, Appleton tornado, Fox Cities, home builders, local contractors, storm damage, rebuild, Wisconsin",
-  openGraph: {
-    title: "Fox Cities Recovery — Tornado Relief Resources",
-    description: "Find verified local contractors for cleanup, repair, and rebuild after the July 27, 2026 Fox Cities tornado.",
-    type: "website",
-  },
+  title: `${siteBrand.name} | Find local service companies`,
+  description: 'Find local service companies, choose who receives your request, and manage your work in one place.',
+  ...(siteBrand.origin ? {metadataBase:new URL(siteBrand.origin)} : {}),
+  ...(siteBrand.developmentLabel ? {robots:{index:false,follow:false}} : {}),
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en" className={inter.variable}>
       <body>
-        {/* Emergency strip */}
-        <div className="bg-amber-400 text-navy-950 text-center py-2 text-xs sm:text-sm font-semibold">
-          🌪️ EF-3 Tornado Recovery — a free community resource for Menasha, Appleton &amp; Fox Crossing.{" "}
-          <Link href="/contractors" className="underline font-extrabold hover:opacity-80">Find verified local help →</Link>
-        </div>
-
         {/* Header */}
         <header className="bg-white/90 backdrop-blur-md border-b border-gray-200/70 sticky top-0 z-50">
           <nav className="max-w-6xl mx-auto px-4 h-16 flex items-center justify-between">
             <Link href="/" className="flex items-center gap-2.5">
               <span className="grid place-items-center w-9 h-9 rounded-xl bg-navy-900 text-white text-lg shadow-sm">🏠</span>
               <span className="font-extrabold text-lg tracking-tight text-ink">
-                Fox&nbsp;Cities <span className="text-brand-500">Recovery</span>
+                {siteBrand.name}
               </span>
             </Link>
 
@@ -63,11 +54,10 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             <div className="lg:col-span-2">
               <Link href="/" className="flex items-center gap-2.5 mb-4">
                 <span className="grid place-items-center w-9 h-9 rounded-xl bg-white/10 text-white text-lg">🏠</span>
-                <span className="font-extrabold text-lg text-white">Fox&nbsp;Cities <span className="text-brand-400">Recovery</span></span>
+                <span className="font-extrabold text-lg text-white">{siteBrand.name}</span>
               </Link>
               <p className="text-sm leading-relaxed max-w-sm">
-                A free community resource for tornado victims in Menasha, Appleton, Fox Crossing, and surrounding areas —
-                for cleanup, repair, and rebuilding. No storm chasers — just businesses that were already your neighbors.
+                Find local service companies, compare the information available, and choose who receives your request.
               </p>
             </div>
             <div>
@@ -96,7 +86,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           </div>
           <div className="border-t border-white/10">
             <div className="max-w-6xl mx-auto px-4 py-6 text-center text-xs text-gray-500">
-              <p>Fox Cities Recovery — Community-built for the July 27, 2026 EF-3 Tornado. Free for all residents.</p>
+              <p>{siteBrand.name} — Local help for the work you need done.</p>
               <p className="mt-2">
                 This is a free community resource, not a government website. Verify contractors and get multiple quotes before you hire.
               </p>

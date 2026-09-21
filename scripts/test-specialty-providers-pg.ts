@@ -18,6 +18,9 @@ async function main(){
   assert.equal(card.reviews[0].rating,4.8); assert.equal(card.reviews[0].count,25);
   assert.equal(card.claimed,false); assert.equal(card.bookingAvailable,false);
   assert.equal((await findEligibleProviders('10001')).some(p=>p.id===id),false);
+  await query("UPDATE contractors SET verification_status='rejected' WHERE id=$1",[id]);
+  assert.equal((await findEligibleProviders('54911')).some(p=>p.id===id),false);
+  await query("UPDATE contractors SET verification_status='unverified' WHERE id=$1",[id]);
   await saveProviderEvidence(id,{...evidence,coverageCheckedAt:'2020-01-01'},'WI');
   assert.equal((await findEligibleProviders('54911')).some(p=>p.id===id),false);
   console.log('PASS: real PostgreSQL provider source, coverage, disabled policy and claim boundaries');

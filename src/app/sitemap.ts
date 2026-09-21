@@ -1,12 +1,14 @@
+import {siteBrand} from '@/lib/site-brand';
 import { MetadataRoute } from 'next';
 import { getContractors, getEventBySlug } from '@/lib/data-store';
 
 export const dynamic = 'force-dynamic';
 
-const BASE = process.env.SITE_URL || 'https://fox-cities-recovery-production.up.railway.app';
+const BASE = siteBrand.origin;
 
 // Dynamic sitemap: static pages + every contractor detail page + the storm page.
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
+  if(!BASE || siteBrand.developmentLabel)return [];
   const [contractors, stormEvent] = await Promise.all([
     getContractors(),
     getEventBySlug('menasha-ef3-2026-07-27'),

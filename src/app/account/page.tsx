@@ -56,6 +56,7 @@ export default function AccountPage() {
       .then((r) => r.json())
       .then((d) => {
         setAccount(d.account ?? null);
+        if (d.account && new URLSearchParams(window.location.search).get('continue') === 'intake') window.location.assign('/intake/review');
         setLoading(false);
       });
   };

@@ -1,9 +1,11 @@
 import { MetadataRoute } from 'next';
+import {siteBrand} from '@/lib/site-brand';
 
-const BASE = process.env.SITE_URL || 'https://fox-cities-recovery-production.up.railway.app';
+const BASE = siteBrand.origin;
 
 // robots.txt — allow crawling and point at the sitemap.
 export default function robots(): MetadataRoute.Robots {
+  if(!BASE || siteBrand.developmentLabel)return {rules:[{userAgent:"*",disallow:"/"}]};
   return {
     rules: [
       {

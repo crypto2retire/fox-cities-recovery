@@ -72,10 +72,10 @@ export async function upsertContractorsFromScan(
          year_established, verified, description, services,
          rating, review_count, ownership_type,
          facebook_url, instagram_url, content_themes, strengths, weaknesses,
-         last_scanned, scan_source
+         last_scanned, scan_source, state
        ) VALUES (
          $1,$2,$3,'',$4,'',$5,NULL,false,'','[]'::jsonb,$6,$7,'unknown',
-         $8,$9,$10::jsonb,$11::jsonb,$12::jsonb,now(),'market-scan'
+         $8,$9,$10::jsonb,$11::jsonb,$12::jsonb,now(),'market-scan',$13
        )
        ON CONFLICT (id) DO UPDATE SET
          website = COALESCE(EXCLUDED.website, contractors.website),
@@ -88,6 +88,7 @@ export async function upsertContractorsFromScan(
          weaknesses = COALESCE(EXCLUDED.weaknesses, contractors.weaknesses),
          last_scanned = now(),
          scan_source = 'market-scan',
+         state = EXCLUDED.state,
          updated_at = now()`,
       [
         id,
@@ -102,6 +103,7 @@ export async function upsertContractorsFromScan(
         JSON.stringify(c.content_themes ?? []),
         JSON.stringify(c.strengths ?? []),
         JSON.stringify(c.weaknesses ?? []),
+        state.toUpperCase(),
       ]
     );
   }

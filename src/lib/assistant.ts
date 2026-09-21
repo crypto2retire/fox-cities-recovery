@@ -8,14 +8,14 @@
 // and the ticket can never be silently dropped.
 import { chat } from './llm';
 import {
-  getContractors,
+  searchContractors,
   getEventResources,
   getEventBySlug,
   addHelpTicket,
 } from './data-store';
 import { CATEGORY_LABELS, type Contractor } from './types';
 
-const DEFAULT_EVENT_SLUG = 'menasha-ef3-2026-07-27';
+
 
 // ---------------------------------------------------------------------------
 // Tools
@@ -47,13 +47,15 @@ const TOOLS: Tool[] = [
   {
     name: 'find_contractors',
     description:
-      'Find verified local contractors in the recovery directory. Returns businesses that existed here BEFORE the storm (no storm chasers).',
+      'Find directory listings in an explicitly supplied city and state. Verification and ownership labels are separate.',
     run: async (args) => {
       const category = typeof args.category === 'string' ? args.category : null;
       const city = typeof args.city === 'string' ? args.city.toLowerCase() : null;
       const q = typeof args.query === 'string' ? args.query.toLowerCase() : null;
 
-      let list = await getContractors();
+      const state=typeof args.state==='string'?args.state.trim().toUpperCase():null;
+      if(!city||!state||!/^[A-Z]{2}$/.test(state))return {contractors:[],note:'Ask for a city and two-letter state before searching.'};
+      let list = await searchContractors({city,state});
       if (category && category !== 'any') list = list.filter((c) => c.category === category);
       if (city) list = list.filter((c) => c.city.toLowerCase().includes(city));
       if (q) {
@@ -66,7 +68,7 @@ const TOOLS: Tool[] = [
       return {
         count: list.length,
         contractors: list.slice(0, 12).map(publicContractor),
-        note: 'These are local businesses verified to have existed before the storm. Always get multiple quotes.',
+        note: 'These are directory listings. Review the evidence and get multiple quotes before hiring.',
       };
     },
   },
@@ -75,7 +77,9 @@ const TOOLS: Tool[] = [
     description: 'Get verified disaster-relief resources (FEMA, insurance, shelters, aid).',
     run: async (args) => {
       const category = typeof args.category === 'string' ? args.category : null;
-      const event = await getEventBySlug(DEFAULT_EVENT_SLUG);
+      const slug=typeof args.eventSlug==='string'?args.eventSlug:null;
+      if(!slug)return {resources:[],note:'Ask which recovery event the person needs; do not assume a disaster.'};
+      const event = await getEventBySlug(slug);
       if (!event) return { resources: [], note: 'No recovery event found.' };
       let resources = await getEventResources(event.id);
       if (category && category !== 'any') {
@@ -124,7 +128,7 @@ const TOOLS: Tool[] = [
 // System prompt
 // ---------------------------------------------------------------------------
 
-const SYSTEM_PROMPT = `You are the recovery assistant for a free community resource helping residents affected by the July 27, 2026 EF-3 tornado in the Fox Cities (Menasha, Appleton, Fox Crossing, Wisconsin).
+const SYSTEM_PROMPT = `You help people find local services and manage requests. Ask for their city and state before searching. Do not assume a disaster, location, establishment cutoff, or business verification. Recovery help applies only when the person identifies the event.
 
 Your users are everyday people, many of whom are not comfortable with computers or insurance paperwork. Be warm, plain-spoken, and concrete. Use short sentences and simple words. Give step-by-step guidance.
 
@@ -132,13 +136,13 @@ You can take actions using tools. To use a tool, reply with EXACTLY this JSON an
 {"tool":"tool_name","args":{...}}
 
 You have these tools:
-- find_contractors: args {category?, city?, query?} — verified local contractors who existed before the storm.
-- get_resources: args {category?} — verified relief resources (FEMA, insurance, shelters, aid).
+- find_contractors: args {category?, city, state, query?} — directory listings for the specified location.
+- get_resources: args {eventSlug, category?} — event-specific relief resources (FEMA, insurance, shelters, aid).
 - create_help_ticket: args {name?, contact?, topic?, summary, conversation?} — open a ticket for a human to follow up.
 
 HARD RULES:
 1. NEVER invent a contractor, business name, phone number, rating, or website. Only name a business that came back from find_contractors. If none match, say so and offer to open a help ticket.
-2. NEVER tell someone to skip contacting their insurance company or FEMA. Always encourage them to file a claim and document damage.
+2. For disaster or insurance questions, direct people to the verified event resources. Do not assume routine service requests involve insurance or FEMA.
 3. NEVER give medical, legal, or structural-safety advice as fact. For anything urgent or dangerous (gas smell, structural collapse, electrical hazards) say to evacuate and call 911, then open a help ticket.
 4. For questions you cannot answer confidently, or any request to "talk to a human", open a create_help_ticket and confirm to the user that a real person will follow up.
 5. Keep answers short and actionable. Prefer a list of next steps over a wall of text.

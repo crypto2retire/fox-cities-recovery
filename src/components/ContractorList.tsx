@@ -22,7 +22,7 @@ export function ContractorList({
   contractors,
   heading = "Local Contractors",
   subheading = (
-    <>Every contractor listed here was established in the Fox Cities <strong>before</strong> the July 27, 2026 tornado. No storm chasers — just businesses that are part of this community.</>
+    <>Explore local listings and review the evidence available before choosing a company.</>
   ),
   scanned = false,
   scannedCategory,
@@ -116,7 +116,7 @@ export function ContractorList({
           <span className="text-lg leading-none mt-0.5">🔍</span>
           <p>
             <strong className="font-semibold text-ink">We just expanded this directory.</strong>{" "}
-            While searching, we found additional local{scannedCategory ? ` ${CATEGORY_LABELS[scannedCategory as ContractorCategory] ?? scannedCategory}` : ""} businesses and added them. New listings are marked <em className="not-italic font-medium">Not verified</em> until we confirm they were local before the storm.
+            While searching, we found additional local{scannedCategory ? ` ${CATEGORY_LABELS[scannedCategory as ContractorCategory] ?? scannedCategory}` : ""} businesses and added them. New listings are marked <em className="not-italic font-medium">Not verified</em> until their business and location evidence has been checked.
           </p>
         </div>
       )}
@@ -225,7 +225,7 @@ export function ContractorList({
               </div>
 
               <h3 className="font-bold text-lg group-hover:text-brand-600 transition-colors">{c.name}</h3>
-              <p className="text-sm text-muted mt-1">{c.city}, WI{c.yearEstablished != null ? ` · Est. ${c.yearEstablished}` : ""}</p>
+              <p className="text-sm text-muted mt-1">{c.city}{c.state ? `, ${c.state}` : ""}{c.yearEstablished != null ? ` · Est. ${c.yearEstablished}` : ""}</p>
 
               <p className="text-sm text-ink/70 mt-3 mb-4 line-clamp-2">{c.description}</p>
 

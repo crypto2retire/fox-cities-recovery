@@ -137,11 +137,11 @@ export default function AssistantWidget() {
               </button>
             </div>
             <div className="flex gap-2 mt-2 flex-wrap">
-              <button onClick={() => send("I need a roofer in Menasha")} className="text-xs bg-gray-100 hover:bg-gray-200 px-2.5 py-1 rounded-full transition-colors">
-                I need a roofer
+              <button onClick={() => send("Help me find a local service company")} className="text-xs bg-gray-100 hover:bg-gray-200 px-2.5 py-1 rounded-full transition-colors">
+                Find local help
               </button>
-              <button onClick={() => send("What should I do first after the storm?")} className="text-xs bg-gray-100 hover:bg-gray-200 px-2.5 py-1 rounded-full transition-colors">
-                First steps
+              <button onClick={() => send("How do I request a quote?")} className="text-xs bg-gray-100 hover:bg-gray-200 px-2.5 py-1 rounded-full transition-colors">
+                Request a quote
               </button>
               <button onClick={() => send("I want to talk to a real person")} className="text-xs bg-gray-100 hover:bg-gray-200 px-2.5 py-1 rounded-full transition-colors">
                 Talk to a person

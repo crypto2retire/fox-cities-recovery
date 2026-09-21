@@ -1,3 +1,4 @@
+import {siteBrand} from './site-brand';
 export interface EmailVerificationInput {
   to: string;
   code: string;
@@ -27,7 +28,7 @@ export async function sendEmailVerification(
         from: input.from,
         to: input.to,
         subject: 'Verify your public business contact',
-        text: `Your verification code is ${input.code}. This code verifies control of a public business contact. Fox Cities Recovery staff will never ask you for this code. The code expires in 10 minutes.`,
+        text: `Your verification code is ${input.code}. This code verifies control of a public business contact. ${siteBrand.name} staff will never ask you for this code. The code expires in 10 minutes.`,
       }),
     });
     if (!result.ok) throw new Error('provider rejected request');

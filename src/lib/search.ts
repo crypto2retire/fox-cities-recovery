@@ -9,10 +9,7 @@ import { scanAndIngestMarket } from './market-scan';
 import type { Scanner } from './scanner';
 import type { Contractor, ContractorCategory } from './types';
 
-// The post-storm epicenter; used as the default scan target when a search has
-// no explicit city (the app is Fox Cities / Menasha-focused today).
-export const DEFAULT_SCAN_CITY = 'Menasha';
-export const DEFAULT_SCAN_STATE = 'WI';
+import {resolveSearchLocation} from './directory-context';
 
 // Free-text query → category mapping for scan targeting. Order matters (first match wins).
 const QUERY_TO_CATEGORY: [RegExp, ContractorCategory][] = [
@@ -24,7 +21,8 @@ const QUERY_TO_CATEGORY: [RegExp, ContractorCategory][] = [
   [/hvac|furnace|\bheat\b|air.?cond|\bac\b/, 'hvac'],
   [/window/, 'windows-doors'],
   [/siding|gutter|fascia|soffit/, 'siding-gutters'],
-  [/debris|haul|cleanup|dump|junk/, 'debris-removal'],
+  [/junk|haul/, 'junk-removal'],
+  [/debris|cleanup|dump/, 'debris-removal'],
   [/builder|rebuild|remodel|construction|addition/, 'home-builder'],
   [/foundation|structural|beam|framing|crack/, 'structural-repair'],
   [/adjuster|insurance|claim|public adjust/, 'insurance-adjuster'],
@@ -34,7 +32,7 @@ const QUERY_TO_CATEGORY: [RegExp, ContractorCategory][] = [
 const VALID_CATEGORIES: ReadonlySet<string> = new Set([
   'home-builder', 'roofing', 'general-contractor', 'electrician', 'plumber',
   'hvac', 'tree-removal', 'water-damage', 'windows-doors', 'siding-gutters',
-  'structural-repair', 'insurance-adjuster', 'debris-removal',
+  'structural-repair', 'insurance-adjuster', 'debris-removal', 'junk-removal',
 ]);
 
 export function mapQueryToCategory(q?: string | null): ContractorCategory | null {
@@ -96,7 +94,7 @@ export async function searchWithScan(
   // Fallback: a q that maps to a category but has no fuzzy text match
   // (e.g. "mold remediation" → water-damage) → search that category directly.
   if (results.length === 0 && !explicitCategory && resolvedCategory) {
-    results = await searchContractors({ category: resolvedCategory, city: cityParam });
+    results = await searchContractors({ category: resolvedCategory, city: cityParam, state: params.state });
   }
 
   const hasFilter = Boolean(q || explicitCategory);
@@ -110,13 +108,14 @@ export async function searchWithScan(
   if (!resolvedCategory) return { results, scanned: false };
   if (!scanner && !llmConfigured()) return { results, scanned: false };
 
-  const city = cityParam || DEFAULT_SCAN_CITY;
-  const state = params.state || DEFAULT_SCAN_STATE;
+  const location=resolveSearchLocation({city:cityParam,state:params.state});
+  if(!location)return {results,scanned:false};
+  const {city,state}=location;
 
   try {
     const outcome = await scanAndIngestMarket(city, state, resolvedCategory, scanner);
     // Re-search by the resolved category so newly-scanned listings surface.
-    results = await searchContractors({ category: resolvedCategory, city: cityParam });
+    results = await searchContractors({ category: resolvedCategory, city: cityParam, state: params.state });
     return {
       results,
       scanned: outcome.count > 0,

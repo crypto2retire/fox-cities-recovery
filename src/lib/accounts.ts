@@ -56,7 +56,8 @@ export function verifyAccountToken(token: string): { accountId: string; role: Ac
 export function accountCookieFromHeader(cookieHeader: string | null | undefined): string | null {
   if (!cookieHeader) return null;
   const match = cookieHeader.match(/(?:^|;\s*)account_session=([^;]+)/);
-  return match ? match[1] : null;
+  if (!match) return null;
+  try { return decodeURIComponent(match[1]); } catch { return null; }
 }
 
 // ---------------------------------------------------------------------------

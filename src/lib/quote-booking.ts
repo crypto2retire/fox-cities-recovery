@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { savedBookingScope, assertCarriedItems, isSpecialtyQuote } from './specialty-booking-scope';
 import { isDeepStrictEqual } from 'node:util';
 import type { PoolClient } from 'pg';
 import { query, withTransaction } from './db';
@@ -37,9 +38,10 @@ export async function getBookingForm(account: AccountActor, quoteId: string) {
   const { quote, booking } = await getBooking(account, quoteId);
   const config = booking.state === 'pending' || booking.state === 'confirmed' ? null
     : await bookingConfig(hubDestination(quote.hiredContractorId!));
+  const carried = config ? await savedBookingScope(quoteId,quote.hiredContractorId!,config.itemCatalog) : null;
   return { booking, config, initial: {
     ...quote.jobDetails, name: quote.consumerName ?? '', email: quote.consumerEmail ?? '',
-    phone: quote.consumerPhone ?? '', notes: '', selectedItems: [], contactMethod: 'email',
+    phone: quote.consumerPhone ?? '', notes: '', selectedItems: carried?.selectedItems ?? [], contactMethod: 'email',
   } };
 }
 export async function availableQuoteTimes(account: AccountActor, quoteId: string, raw: unknown, fetcher: typeof fetch = fetch) {
@@ -48,6 +50,10 @@ export async function availableQuoteTimes(account: AccountActor, quoteId: string
     throw new BookingError(409, 'This request already has a saved booking. Check its confirmation first.');
   }
   const input = parseBookingInput(raw);
+  if (await isSpecialtyQuote(quoteId)) {
+    const config = await bookingConfig(hubDestination(quote.hiredContractorId!));
+    assertCarriedItems(input,await savedBookingScope(quoteId,quote.hiredContractorId!,config.itemCatalog));
+  }
   const params = new URLSearchParams({ date: input.date, serviceId: input.serviceId,
     items: JSON.stringify(input.selectedItems), city: input.city, state: input.state });
   const data = await hubRequest(hubDestination(quote.hiredContractorId!), '/api/booking/availability', { query: params }, fetcher);
@@ -57,7 +63,7 @@ export async function availableQuoteTimes(account: AccountActor, quoteId: string
   }
   return { slots: data.slots as string[], timezone: typeof data.timezone === 'string' ? data.timezone : null };
 }
-async function prepareBooking(account: AccountActor, quoteId: string, raw: unknown, retry: boolean) {
+async function prepareBooking(account: AccountActor, quoteId: string, raw: unknown, retry: boolean, expectedContractor:string|null, carried: Awaited<ReturnType<typeof savedBookingScope>>) {
   return withTransaction(async client => {
     await client.query('SELECT id FROM quote_requests WHERE id=$1 FOR UPDATE', [quoteId]);
     const quote = await authorizedQuote(account, quoteId, client);
@@ -74,11 +80,13 @@ async function prepareBooking(account: AccountActor, quoteId: string, raw: unkno
       return { row: { ...row, lease_id: leaseId }, send: true };
     }
     if (retry) throw new BookingError(409, 'There is no pending booking to retry.');
+    if(quote.hiredContractorId!==expectedContractor)throw new BookingError(409,'The selected business changed. Reload the appointment form.');
     const input = parseBookingInput(raw);
+    assertCarriedItems(input,carried);
     const destination = hubDestination(quote.hiredContractorId!);
     const photos = await listQuotePhotos(quoteId, client);
     const notes = ['Marketplace request: ' + quoteId, 'Requested service: ' + quote.service,
-      quote.description, input.notes].filter(Boolean).join('\n');
+      carried?.notes ?? quote.description, input.notes].filter(Boolean).join('\n');
     if (notes.length > 5000) throw new BookingError(400, 'The combined job description and appointment notes exceed 5,000 characters. Contact the business to arrange this appointment.');
     const payload: HubPayload = { ...input, requestId: randomUUID(), externalEstimateId: 'marketplace:' + quoteId,
       notes,
@@ -103,7 +111,13 @@ async function prepareBooking(account: AccountActor, quoteId: string, raw: unkno
 export async function bookQuote(
   account: AccountActor, quoteId: string, raw: unknown, retry = false, fetcher: typeof fetch = fetch,
 ): Promise<BookingSnapshot> {
-  const prepared = await prepareBooking(account, quoteId, raw, retry);
+  const current = await getBooking(account,quoteId);
+  let carried: Awaited<ReturnType<typeof savedBookingScope>> = null;
+  if (!retry && current.booking.state !== 'pending' && current.booking.state !== 'confirmed' && await isSpecialtyQuote(quoteId)) {
+    const config = await bookingConfig(hubDestination(current.quote.hiredContractorId!));
+    carried = await savedBookingScope(quoteId,current.quote.hiredContractorId!,config.itemCatalog);
+  }
+  const prepared = await prepareBooking(account, quoteId, raw, retry, current.quote.hiredContractorId, carried);
   const row = prepared.row;
   if (!prepared.send) return snapshot(row);
   try {

@@ -8,6 +8,7 @@ export interface Contractor {
   email?: string;
   website?: string;
   address: string;
+  state?: string;
   city: string; // Menasha, Appleton, Fox Crossing, etc.
   yearEstablished: number | null; // null = year not verified; used for pre-storm gate + longevity
   verified: boolean; // manually verified as local pre-storm business

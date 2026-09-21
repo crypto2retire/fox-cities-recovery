@@ -1,3 +1,4 @@
+import {siteBrand} from '@/lib/site-brand';
 import { getContractorById, getReviewsForContractor } from "@/lib/data-store";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -12,9 +13,9 @@ export async function generateMetadata({ params }: { params: Promise<{ id: strin
   const { id } = await params;
   const contractor = await getContractorById(id);
   if (!contractor) return { title: "Contractor not found" };
-  const desc = contractor.description || `Local ${CATEGORY_LABELS[contractor.category] || contractor.category} in ${contractor.city}, WI. Established ${contractor.yearEstablished ?? "before the 2026 tornado"}.`;
+  const desc = contractor.description || `Local ${CATEGORY_LABELS[contractor.category] || contractor.category} in ${contractor.city}${contractor.state ? `, ${contractor.state}` : ""}.`;
   return {
-    title: `${contractor.name} — ${contractor.city}, WI | Fox Cities Recovery`,
+    title: `${contractor.name} — ${contractor.city} | ${siteBrand.name}`,
     description: desc,
     openGraph: { title: contractor.name, description: desc, type: "website" },
   };
@@ -43,7 +44,7 @@ export default async function ContractorDetailPage({
     address: {
       "@type": "PostalAddress",
       addressLocality: contractor.city,
-      addressRegion: "WI",
+      addressRegion: contractor.state,
       addressCountry: "US",
       streetAddress: contractor.address || undefined,
     },
@@ -82,7 +83,7 @@ export default async function ContractorDetailPage({
               )}
             </div>
             <p className="text-muted">
-              {contractor.city}, WI
+              {contractor.city}{contractor.state ? `, ${contractor.state}` : ""}
               {contractor.yearEstablished != null
                 ? ` · Established ${contractor.yearEstablished} · ${new Date().getFullYear() - contractor.yearEstablished}+ years serving Fox Cities`
                 : " · Established year not verified"}

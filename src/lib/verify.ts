@@ -1,3 +1,4 @@
+import {generalContext,type DirectoryContext} from './directory-context';
 // AI verification pipeline for scan-added contractors.
 //
 // Every listing in the directory must have had a physical presence in the area
@@ -41,46 +42,28 @@ export interface VerificationOutcome {
 
 const VERIFY_MODEL = process.env.GEMINI_SCAN_MODEL || 'gemini-3.5-flash-lite';
 
-const VERIFY_SYSTEM = `You verify contractors for a storm-recovery directory.
-The directory only lists businesses that had a physical presence in the Fox Cities, Wisconsin area BEFORE July 27, 2026 — no storm chasers and no companies that started after the tornado.
-
-For each business, use Google Search to check:
-1. Does the business actually exist?
-2. Is it really located in/near the given city/state?
-3. Is there evidence it existed BEFORE July 27, 2026 (e.g. an establishment year, old reviews, local news, BBB, Google Business profile, its own website)?
-4. Find the business's OWN official social media pages (Facebook and/or Instagram) if they exist.
-
-Respond with ONLY a JSON object:
-{"exists":true|false,"city_confirmed":true|false,"established_year":number|null,"pre_storm_presence":true|false|null,"evidence":"brief factual summary with source names","confidence":"high"|"medium"|"low","facebook_url":"https://www.facebook.com/..."|null,"instagram_url":"https://www.instagram.com/..."|null}
-
-Rules:
-- established_year: ONLY a number if a source states it (website says "Est. 2015", Google Business years in business, BBB, etc.). Otherwise null.
-- pre_storm_presence: true ONLY with actual evidence of existence before 2026-07-27. null if you cannot determine it.
-- facebook_url / instagram_url: ONLY the business's own official page, full URL. null if you cannot find it or it is only the generic facebook.com / instagram.com root page.
-- Never invent facts. If you cannot verify something, say so and use null / low confidence.
-- A business that clearly started in 2026 or later is NOT eligible (pre_storm_presence=false).`;
-
-function promptFor(c: Contractor): string {
-  return `Business: ${c.name}
-City/State: ${c.city}, WI
-Website: ${c.website || 'not known'}
-Category: ${c.category}
-
-Verify this business using Google Search and return the JSON object.`;
+export function verificationSystem(context:DirectoryContext):string {
+ const dateRule=context.kind==='recovery'?`Require evidence of presence in ${context.city}, ${context.state} before ${context.occurredAt}. Set pre_storm_presence to true only with dated evidence; otherwise false or null.`:'Verify a general local-services listing. New businesses are eligible. Do not impose any disaster or establishment-date cutoff. Set pre_storm_presence to null.';
+ return `Use grounded web sources to verify business existence and its stated location. ${dateRule}
+ Return ONLY JSON: {"exists":boolean,"city_confirmed":boolean,"established_year":number|null,"pre_storm_presence":boolean|null,"evidence":"factual summary with source URLs","confidence":"high"|"medium"|"low","facebook_url":string|null,"instagram_url":string|null}.
+ Never invent facts or treat a business claim as proof. Unknown location or missing evidence means low confidence. Only include the business's official social pages. An establishment year requires a source.`;
+}
+function promptFor(c:Contractor,context:DirectoryContext):string {
+ return JSON.stringify({business:c.name,city:context.kind==='recovery'?context.city:c.city,state:context.kind==='recovery'?context.state:c.state||'unknown; do not assume',website:c.website||'unknown',category:c.category});
 }
 
 /** One grounded verification call, bounded so a hung LLM can't stall the queue. */
-async function verifyOne(c: Contractor, verifyFn: VerifyFn = defaultVerifyFn): Promise<VerificationLLMResult> {
+async function verifyOne(c: Contractor, verifyFn: VerifyFn = defaultVerifyFn, context:DirectoryContext=generalContext): Promise<VerificationLLMResult> {
   if (verifyFn === defaultVerifyFn) {
-    return withTimeout(60_000, defaultVerifyFn(c));
+    return withTimeout(60_000, defaultVerifyFn(c,context));
   }
   return verifyFn(c);
 }
 
-async function defaultVerifyFn(c: Contractor): Promise<VerificationLLMResult> {
+async function defaultVerifyFn(c: Contractor,context:DirectoryContext=generalContext): Promise<VerificationLLMResult> {
   return chatJson<VerificationLLMResult>({
-    system: VERIFY_SYSTEM,
-    messages: [{ role: 'user', content: promptFor(c) }],
+    system: verificationSystem(context),
+    messages: [{ role: 'user', content: promptFor(c,context) }],
     useSearch: true,
     model: VERIFY_MODEL,
     temperature: 0,
@@ -104,12 +87,13 @@ function cleanSocialUrl(url: string | null | undefined): string | null {
 }
 
 /** Decide the outcome from the LLM result. Conservative: any uncertainty → needs_review. */
-export function decideVerification(r: VerificationLLMResult, c: Contractor): VerificationOutcome {
+export function decideVerification(r: VerificationLLMResult, c: Contractor, context:DirectoryContext=generalContext): VerificationOutcome {
   const name = c.name;
   const confirmed =
     r.exists === true &&
     r.city_confirmed === true &&
-    r.pre_storm_presence === true &&
+    (context.kind==='general'||r.pre_storm_presence === true) &&
+    typeof r.evidence==='string' && r.evidence.trim().length>0 &&
     r.confidence !== 'low';
 
   const facebookUrl = cleanSocialUrl(r.facebook_url);
@@ -130,8 +114,8 @@ export function decideVerification(r: VerificationLLMResult, c: Contractor): Ver
   const why: string[] = [];
   if (r.exists === false) why.push('could not confirm the business exists');
   if (r.city_confirmed === false) why.push('not confirmed in the listed city');
-  if (r.pre_storm_presence === false) why.push('evidence suggests it started AFTER the storm');
-  if (r.pre_storm_presence === null) why.push('no evidence of pre-storm presence found');
+  if (context.kind==='recovery' && r.pre_storm_presence === false) why.push('evidence suggests it started AFTER the storm');
+  if (context.kind==='recovery' && r.pre_storm_presence === null) why.push('no evidence of pre-storm presence found');
   if (r.confidence === 'low') why.push('low confidence');
   const detail = why.length ? why.join('; ') : 'could not fully confirm';
 
@@ -179,7 +163,8 @@ export async function getNeedsReviewContractors(): Promise<Contractor[]> {
 /** Run AI verification over unverified contractors (or a specific set of ids). */
 export async function verifyContractorsWithAI(
   ids?: string[],
-  verifyFn?: VerifyFn
+  verifyFn?: VerifyFn,
+  context:DirectoryContext=generalContext
 ): Promise<VerificationOutcome[]> {
   // Hygiene: bare facebook.com / instagram.com roots (from early scans) are
   // not useful pages — drop them whenever verification runs.
@@ -201,8 +186,8 @@ export async function verifyContractorsWithAI(
     while (queue.length) {
       const c = queue.shift()!;
       try {
-        const r = await verifyOne(c, verifyFn);
-        const outcome = decideVerification(r, c);
+        const r = await verifyOne(c, verifyFn,context);
+        const outcome = decideVerification(r, c,context);
         await applyOutcome(outcome);
         outcomes.push(outcome);
       } catch (err) {

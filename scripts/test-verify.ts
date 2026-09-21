@@ -7,6 +7,7 @@ import type { Contractor } from '../src/lib/types';
 import type { VerifyFn, VerificationLLMResult } from '../src/lib/verify';
 
 const CITY = 'Verifyville';
+const recovery={kind:'recovery' as const,city:CITY,state:'WI',occurredAt:'2026-07-27'};
 
 let pass = 0;
 let fail = 0;
@@ -37,20 +38,20 @@ async function main() {
   console.log('\ndecideVerification:');
   const base = { id: 'x', name: 'Test Co', category: 'roofing' as const, city: CITY, phone: '', address: '', yearEstablished: null, description: '', services: [], insuranceVerified: false, rating: null, reviewCount: null, ownershipType: 'locally-owned' as const, verified: false };
 
-  const ok = decideVerification({ exists: true, city_confirmed: true, established_year: 2015, pre_storm_presence: true, evidence: 'Website says Est. 2015', confidence: 'high' }, base);
+  const ok = decideVerification({ exists: true, city_confirmed: true, established_year: 2015, pre_storm_presence: true, evidence: 'Website says Est. 2015', confidence: 'high' }, base,recovery);
   check(ok.status === 'verified', 'confirmed -> verified', ok.status);
   check(ok.yearEstablished === 2015, 'year captured from evidence', ok.yearEstablished);
 
-  const noPreStorm = decideVerification({ exists: true, city_confirmed: true, established_year: null, pre_storm_presence: null, evidence: 'No founding info found', confidence: 'medium' }, base);
+  const noPreStorm = decideVerification({ exists: true, city_confirmed: true, established_year: null, pre_storm_presence: null, evidence: 'No founding info found', confidence: 'medium' }, base,recovery);
   check(noPreStorm.status === 'needs_review', 'cannot determine pre-storm -> needs_review', noPreStorm.status);
 
-  const postStorm = decideVerification({ exists: true, city_confirmed: true, established_year: 2026, pre_storm_presence: false, evidence: 'Started in 2026', confidence: 'high' }, base);
+  const postStorm = decideVerification({ exists: true, city_confirmed: true, established_year: 2026, pre_storm_presence: false, evidence: 'Started in 2026', confidence: 'high' }, base,recovery);
   check(postStorm.status === 'needs_review', 'post-storm startup -> needs_review', postStorm.status);
 
-  const lowConf = decideVerification({ exists: true, city_confirmed: true, established_year: null, pre_storm_presence: true, evidence: 'vague', confidence: 'low' }, base);
+  const lowConf = decideVerification({ exists: true, city_confirmed: true, established_year: null, pre_storm_presence: true, evidence: 'vague', confidence: 'low' }, base,recovery);
   check(lowConf.status === 'needs_review', 'low confidence -> needs_review', lowConf.status);
 
-  const notExists = decideVerification({ exists: false, city_confirmed: false, established_year: null, pre_storm_presence: null, evidence: 'Nothing found', confidence: 'low' }, base);
+  const notExists = decideVerification({ exists: false, city_confirmed: false, established_year: null, pre_storm_presence: null, evidence: 'Nothing found', confidence: 'low' }, base,recovery);
   check(notExists.status === 'needs_review', 'not found -> needs_review', notExists.status);
 
   // --- verifyContractorsWithAI with a stub LLM ---
@@ -71,7 +72,7 @@ async function main() {
     throw new Error('simulated LLM failure');
   };
 
-  const outcomes = await verifyContractorsWithAI([idOk, idFlag, idErr, idGeneric], stub);
+  const outcomes = await verifyContractorsWithAI([idOk, idFlag, idErr, idGeneric], stub,recovery);
   const byName = Object.fromEntries(outcomes.map((o) => [o.name, o]));
   check(byName['Verified Roofing']?.status === 'verified', 'stub-confirmed -> verified', byName['Verified Roofing']?.status);
   check(byName['Mystery Roofing']?.status === 'needs_review', 'stub-uncertain -> needs_review', byName['Mystery Roofing']?.status);

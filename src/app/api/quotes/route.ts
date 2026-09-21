@@ -77,7 +77,7 @@ export async function GET(request: NextRequest) {
 }
 
 // Business view: PII only if released to this business; no other consumers' data.
-export function businessView(q: import('@/lib/quotes').QuoteRequest, contractorId: string) {
+function businessView(q: import('@/lib/quotes').QuoteRequest, contractorId: string) {
   const released = q.releasedTo.includes(contractorId);
   return {
     id: q.id,
@@ -94,7 +94,7 @@ export function businessView(q: import('@/lib/quotes').QuoteRequest, contractorI
 }
 
 // Consumer view: full, minus nothing (it's their own data).
-export function consumerView(q: import('@/lib/quotes').QuoteRequest) {
+function consumerView(q: import('@/lib/quotes').QuoteRequest) {
   return {
     id: q.id,
     service: q.service,

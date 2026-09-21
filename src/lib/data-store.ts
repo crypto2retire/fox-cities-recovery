@@ -15,6 +15,7 @@ interface ContractorRow {
   website: string | null;
   address: string;
   city: string;
+  state?: string | null;
   year_established: number | null;
   verified: boolean;
   description: string;
@@ -93,6 +94,7 @@ export function rowToContractor(row: ContractorRow): Contractor {
     website: row.website ?? undefined,
     address: row.address ?? '',
     city: row.city ?? '',
+    state: row.state ?? undefined,
     yearEstablished: row.year_established,
     verified: row.verified,
     description: row.description ?? '',
@@ -178,6 +180,8 @@ export async function searchContractors(params: ContractorSearchParams): Promise
     vals.push(`%${params.city}%`);
     i++;
   }
+
+  if(params.state){clauses.push(`state = $${i}`);vals.push(params.state.trim().toUpperCase());i++;}
 
   const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
   const rows = await query<ContractorRow>(`SELECT * FROM contractors ${where}`, vals);

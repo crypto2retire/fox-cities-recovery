@@ -21,7 +21,7 @@ export async function findEligibleProviders(zip:string, now = new Date()): Promi
     FROM contractors c JOIN specialty_provider_evidence e ON e.contractor_id=c.id
     JOIN specialty_provider_zips z ON z.contractor_id=c.id AND z.zip=$1
     JOIN specialty_provider_reviews r ON r.contractor_id=c.id
-    WHERE c.category='junk-removal'`,[zip]);
+    WHERE c.category='junk-removal' AND c.verification_status IS DISTINCT FROM 'rejected'`,[zip]);
   const cards = new Map<string,ProviderCard>();
   for (const r of rows) {
     const evidence:ProviderEvidence = {id:r.id,ownership:r.ownership,ownershipEvidenceUrl:r.ownership_url,
