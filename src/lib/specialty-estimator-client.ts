@@ -9,8 +9,15 @@ import {
 import { SpecialtyError } from "./specialty-contract";
 import { trustedOrigin } from "./hub-booking";
 export async function estimateHub(path: string, body?: unknown) {
-  const origin = trustedOrigin(process.env.BUSINESS_HUB_ORIGIN);
-  const key = process.env.SPECIALTY_HUB_SERVICE_KEY ?? "";
+  // Estimate analysis can run independently of the booking Hub. Keep the
+  // existing Hub settings as a fallback for older deployments.
+  const origin = trustedOrigin(
+    process.env.SPECIALTY_ESTIMATOR_ORIGIN ?? process.env.BUSINESS_HUB_ORIGIN,
+  );
+  const key =
+    process.env.SPECIALTY_ESTIMATOR_SERVICE_KEY ??
+    process.env.SPECIALTY_HUB_SERVICE_KEY ??
+    "";
   if (key.length < 32)
     throw new SpecialtyError(503, "Estimates are not configured");
   let response: Response;
