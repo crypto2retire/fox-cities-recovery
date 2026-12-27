@@ -12,6 +12,10 @@ function slugify(text: string): string {
 export default function NewContractorPage() {
   const router = useRouter();
   const [saving, setSaving] = useState(false);
+  const [conflict, setConflict] = useState<{
+    error: string;
+    existing: Pick<Contractor, "id" | "name" | "city">;
+  } | null>(null);
 
   const [form, setForm] = useState({
     name: "",
@@ -33,6 +37,7 @@ export default function NewContractorPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setConflict(null);
     setSaving(true);
 
     const contractor: Contractor = {
@@ -56,21 +61,28 @@ export default function NewContractorPage() {
       ownershipNotes: form.ownershipNotes,
     };
 
-    const res = await fetch("/api/contractors", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(contractor),
-    });
-
-    if (res.ok) {
-      router.push("/admin");
-    } else {
-      alert("Failed to save. Check the console.");
+    try {
+      const res = await fetch("/api/contractors", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(contractor),
+      });
+      if (res.status === 409) {
+        setConflict(await res.json());
+      } else if (res.ok) {
+        router.push("/admin");
+      } else {
+        alert("Could not save this listing. Check the business details and try again.");
+      }
+    } catch {
+      alert("Could not confirm the save. Check the directory before retrying.");
+    } finally {
       setSaving(false);
     }
   };
 
   const update = <K extends keyof typeof form>(field: K, value: (typeof form)[K]) => {
+    setConflict(null);
     setForm(prev => ({ ...prev, [field]: value }));
   };
 
@@ -169,6 +181,16 @@ export default function NewContractorPage() {
           </label>
         </div>
 
+        {conflict && (
+          <div role="alert" className="rounded-lg border border-amber-400 bg-amber-50 p-4 text-amber-950">
+            <p className="font-semibold">Possible duplicate. No listing was added.</p>
+            <p>{conflict.error}</p>
+            <a className="font-medium underline" target="_blank" rel="noopener noreferrer"
+              href={`/admin/contractors/${encodeURIComponent(conflict.existing.id)}/edit`}>
+              Review {conflict.existing.name}{conflict.existing.city && ` in ${conflict.existing.city}`} (opens in a new tab)
+            </a>
+          </div>
+        )}
         <div className="flex gap-3 pt-2">
           <button type="submit" disabled={saving} className="btn-primary">
             {saving ? "Saving..." : "Save Contractor"}

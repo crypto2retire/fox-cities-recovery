@@ -10,6 +10,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { loadLocalEnv } from './lib/env.mjs';
+import { duplicateReason, lockDirectory } from '../src/lib/listing-identity.mjs';
 
 loadLocalEnv();
 
@@ -215,8 +216,17 @@ async function main() {
     try {
       await client.query('BEGIN');
 
+      const directory = await lockDirectory(client);
+      if (directory.length) {
+        await client.query('ROLLBACK');
+        return;
+      }
       for (const c of contractors) {
         const m = mapContractor(c);
+        if (directory.some(row => duplicateReason(m, row))) {
+          throw new Error('Duplicate contractor in seed data: ' + m.id);
+        }
+        directory.push(m);
         await client.query(
           `INSERT INTO contractors (
              id, name, category, phone, email, website, address, city,

@@ -1,6 +1,7 @@
 import type { Contractor, Review, Event, EventResource, Ad, HelpTicket, AdMarket, AdRate } from './types';
 import { sortByCredibility } from './credibility';
-import { query } from './db';
+import { query, withTransaction } from './db';
+import { duplicateReason, DuplicateListingError, lockDirectory } from './listing-identity.mjs';
 
 // ---------------------------------------------------------------------------
 // Row ↔ Type mapping (snake_case DB columns ↔ camelCase TS types)
@@ -215,38 +216,44 @@ const CONTRACTOR_COLUMNS: Record<string, string> = {
 };
 
 export async function addContractor(c: Contractor): Promise<Contractor> {
-  const rows = await query<ContractorRow>(
-    `INSERT INTO contractors (
-       id, name, category, phone, email, website, address, city,
-       year_established, verified, description, services, license_number,
-       insurance_verified, rating, review_count, logo, ownership_type, ownership_notes
-     ) VALUES (
-       $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14,$15,$16,$17,$18,$19
-     )
-     RETURNING *`,
-    [
-      c.id,
-      c.name,
-      c.category,
-      c.phone ?? '',
-      c.email ?? null,
-      c.website ?? null,
-      c.address ?? '',
-      c.city ?? '',
-      c.yearEstablished ?? null,
-      c.verified ?? false,
-      c.description ?? '',
-      JSON.stringify(c.services ?? []),
-      c.licenseNumber ?? null,
-      c.insuranceVerified ?? false,
-      c.rating ?? null,
-      c.reviewCount ?? null,
-      c.logo ?? null,
-      c.ownershipType ?? 'unknown',
-      c.ownershipNotes ?? null,
-    ]
-  );
-  return rowToContractor(rows[0]);
+  return withTransaction(async client => {
+    for (const listing of await lockDirectory(client)) {
+      const reason = duplicateReason(c, listing);
+      if (reason) throw new DuplicateListingError(listing, reason);
+    }
+    const { rows } = await client.query<ContractorRow>(
+      `INSERT INTO contractors (
+         id, name, category, phone, email, website, address, city,
+         year_established, verified, description, services, license_number,
+         insurance_verified, rating, review_count, logo, ownership_type, ownership_notes
+       ) VALUES (
+         $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14,$15,$16,$17,$18,$19
+       )
+       RETURNING *`,
+      [
+        c.id,
+        c.name,
+        c.category,
+        c.phone ?? '',
+        c.email ?? null,
+        c.website ?? null,
+        c.address ?? '',
+        c.city ?? '',
+        c.yearEstablished ?? null,
+        c.verified ?? false,
+        c.description ?? '',
+        JSON.stringify(c.services ?? []),
+        c.licenseNumber ?? null,
+        c.insuranceVerified ?? false,
+        c.rating ?? null,
+        c.reviewCount ?? null,
+        c.logo ?? null,
+        c.ownershipType ?? 'unknown',
+        c.ownershipNotes ?? null,
+      ]
+    );
+    return rowToContractor(rows[0]);
+  });
 }
 
 export async function updateContractor(

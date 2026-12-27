@@ -2,7 +2,8 @@
 // Scan a (city, state, category) market on first need, cache the result, and
 // refresh after MARKET_SCAN_TTL_DAYS. Ports the old donelocal.io competitor
 // schema onto the `contractors` table.
-import { query, getPool } from './db';
+import { query, withTransaction } from './db';
+import { duplicateReason, lockDirectory } from './listing-identity.mjs';
 import { getScanner, type Scanner } from './scanner';
 import type { ScannedCompetitor } from './types';
 
@@ -63,51 +64,66 @@ export async function upsertContractorsFromScan(
 ): Promise<number> {
   if (!competitors.length) return 0;
 
-  const pool = getPool();
-  for (const c of competitors) {
-    const id = slugify(`${c.name}-${city}-${state}`);
-    await pool.query(
-      `INSERT INTO contractors (
-         id, name, category, phone, website, address, city,
-         year_established, verified, description, services,
-         rating, review_count, ownership_type,
-         facebook_url, instagram_url, content_themes, strengths, weaknesses,
-         last_scanned, scan_source, state
-       ) VALUES (
-         $1,$2,$3,'',$4,'',$5,NULL,false,'','[]'::jsonb,$6,$7,'unknown',
-         $8,$9,$10::jsonb,$11::jsonb,$12::jsonb,now(),'market-scan',$13
-       )
-       ON CONFLICT (id) DO UPDATE SET
-         website = COALESCE(EXCLUDED.website, contractors.website),
-         rating = COALESCE(EXCLUDED.rating, contractors.rating),
-         review_count = COALESCE(EXCLUDED.review_count, contractors.review_count),
-         facebook_url = COALESCE(EXCLUDED.facebook_url, contractors.facebook_url),
-         instagram_url = COALESCE(EXCLUDED.instagram_url, contractors.instagram_url),
-         content_themes = COALESCE(EXCLUDED.content_themes, contractors.content_themes),
-         strengths = COALESCE(EXCLUDED.strengths, contractors.strengths),
-         weaknesses = COALESCE(EXCLUDED.weaknesses, contractors.weaknesses),
-         last_scanned = now(),
-         scan_source = 'market-scan',
-         state = EXCLUDED.state,
-         updated_at = now()`,
-      [
-        id,
-        c.name,
-        category,
-        c.website ?? null,
-        city,
-        c.rating ?? null,
-        c.review_count ?? null,
-        c.facebook_url ?? null,
-        c.instagram_url ?? null,
-        JSON.stringify(c.content_themes ?? []),
-        JSON.stringify(c.strengths ?? []),
-        JSON.stringify(c.weaknesses ?? []),
-        state.toUpperCase(),
-      ]
-    );
-  }
-  return competitors.length;
+  return withTransaction(async client => {
+    const directory = await lockDirectory(client);
+    const accepted = new Set<string>();
+    for (const c of competitors) {
+      const id = slugify(`${c.name}-${city}-${state}`);
+      const candidate = { ...c, id, city };
+      if (accepted.has(id)) continue;
+      const current = directory.find((row: { id: string }) => row.id === id);
+      if (current && (current.verified || current.scan_source !== 'market-scan')) continue;
+      if (directory.some((row: { id: string }) => row.id !== id && duplicateReason(candidate, row))) continue;
+      await client.query(
+        `INSERT INTO contractors (
+           id, name, category, phone, website, address, city,
+           year_established, verified, description, services,
+           rating, review_count, ownership_type,
+           facebook_url, instagram_url, content_themes, strengths, weaknesses,
+           last_scanned, scan_source, state
+         ) VALUES (
+           $1,$2,$3,'',$4,'',$5,NULL,false,'','[]'::jsonb,$6,$7,'unknown',
+           $8,$9,$10::jsonb,$11::jsonb,$12::jsonb,now(),'market-scan',$13
+         )
+         ON CONFLICT (id) DO UPDATE SET
+           website = COALESCE(EXCLUDED.website, contractors.website),
+           rating = COALESCE(EXCLUDED.rating, contractors.rating),
+           review_count = COALESCE(EXCLUDED.review_count, contractors.review_count),
+           facebook_url = COALESCE(EXCLUDED.facebook_url, contractors.facebook_url),
+           instagram_url = COALESCE(EXCLUDED.instagram_url, contractors.instagram_url),
+           content_themes = COALESCE(EXCLUDED.content_themes, contractors.content_themes),
+           strengths = COALESCE(EXCLUDED.strengths, contractors.strengths),
+           weaknesses = COALESCE(EXCLUDED.weaknesses, contractors.weaknesses),
+           last_scanned = now(),
+           scan_source = 'market-scan',
+           state = EXCLUDED.state,
+           updated_at = now()`,
+        [
+          id,
+          c.name,
+          category,
+          c.website ?? null,
+          city,
+          c.rating ?? null,
+          c.review_count ?? null,
+          c.facebook_url ?? null,
+          c.instagram_url ?? null,
+          JSON.stringify(c.content_themes ?? []),
+          JSON.stringify(c.strengths ?? []),
+          JSON.stringify(c.weaknesses ?? []),
+          state.toUpperCase(),
+        ]
+      );
+      accepted.add(id);
+      if (current) Object.assign(current, {
+        website: c.website ?? current.website,
+        facebook_url: c.facebook_url ?? current.facebook_url,
+        instagram_url: c.instagram_url ?? current.instagram_url,
+      });
+      else directory.push(candidate);
+    }
+    return accepted.size;
+  });
 }
 
 /** Cache a completed scan (idempotent — one row per market, updated on re-scan). */
@@ -115,7 +131,8 @@ export async function saveMarketScan(
   city: string,
   state: string,
   category: string,
-  competitors: ScannedCompetitor[]
+  competitors: ScannedCompetitor[],
+  count = competitors.length
 ): Promise<string> {
   const id = slugify(`${city}-${state}-${category}`);
   await query(
@@ -135,7 +152,7 @@ export async function saveMarketScan(
       category,
       `${category} in ${city}, ${state}`,
       JSON.stringify(competitors),
-      competitors.length,
+      count,
       MARKET_SCAN_TTL_DAYS,
     ]
   );
@@ -169,7 +186,7 @@ export async function scanAndIngestMarket(
   const scanFn = scanner ?? getScanner();
   const competitors = await scanFn(city, state, category);
   const count = await upsertContractorsFromScan(city, state, category, competitors);
-  await saveMarketScan(city, state, category, competitors);
+  await saveMarketScan(city, state, category, competitors, count);
 
   const now = new Date();
   const expiresAt = new Date(now.getTime() + MARKET_SCAN_TTL_DAYS * 24 * 60 * 60 * 1000);
