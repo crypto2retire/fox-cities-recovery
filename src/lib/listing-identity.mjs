@@ -3,7 +3,10 @@
 export async function lockDirectory(client) {
   await client.query("SELECT pg_advisory_xact_lock(hashtext('donelocal:listing-create'))");
   const result = await client.query(
-    'SELECT id,name,phone,email,website,address,city,facebook_url,instagram_url,scan_source,verified FROM contractors ORDER BY verified DESC,id'
+    `SELECT id,name,phone,email,website,address,city,facebook_url,instagram_url,scan_source,verified,
+      ARRAY(SELECT old_id FROM listing_redirects WHERE target_id=contractors.id) AS aliases,
+      ARRAY(SELECT retired->>'name' FROM listing_redirects WHERE target_id=contractors.id) AS former_names
+      FROM contractors ORDER BY verified DESC,id`
   );
   return result.rows;
 }
@@ -44,6 +47,8 @@ function street(value) {
 }
 
 export function duplicateReason(a, b) {
+  if (b.aliases?.includes(a.id)) return 'retired listing URL';
+  if (company(a.name) && b.former_names?.some(name => company(name) === company(a.name))) return 'former business name';
   if (a.id && a.id === b.id) return 'listing URL';
   if (a.id === 'cr-fochs-electrical-contractors-fox-crossing-wi' && b.id === 'cr-fochs-electrical') {
     return 'retired listing URL';
@@ -60,6 +65,26 @@ export function duplicateReason(a, b) {
   if (company(a.name) && company(a.name) === company(b.name)) return 'business name';
   if (site(a.website) && site(a.website) === site(b.website)) return 'website';
   return null;
+}
+
+// Broader review signals never block creation on their own.
+export function reviewReasons(a, b) {
+  const reasons = new Set();
+  const exact = duplicateReason(a, b);
+  if (exact) reasons.add('Same ' + exact);
+  if (site(a.website) && site(a.website) === site(b.website)) reasons.add('Same website');
+  if (street(a.address) && street(a.address) === street(b.address)) reasons.add('Same street address');
+  const x = company(a.name), y = company(b.name);
+  if (x && x === y) reasons.add('Same business name');
+  else if (Math.min(x.length, y.length) >= 6) {
+    const pairs = name => new Set(Array.from(name.slice(1), (_, i) => name.slice(i, i + 2)));
+    const left = pairs(x), right = pairs(y);
+    const overlap = [...left].filter(pair => right.has(pair)).length;
+    if (x.startsWith(y) || y.startsWith(x) || 2 * overlap / (left.size + right.size) >= 0.82) {
+      reasons.add('Similar business names');
+    }
+  }
+  return [...reasons];
 }
 
 export class DuplicateListingError extends Error {

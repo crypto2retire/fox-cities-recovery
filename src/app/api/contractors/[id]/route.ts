@@ -38,7 +38,15 @@ export async function DELETE(
   const authorized = await isAdminRequest(request.headers.get('cookie'));
   if (!authorized) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   const { id } = await params;
-  const deleted = await deleteContractor(id);
+  let deleted;
+  try {
+    deleted = await deleteContractor(id);
+  } catch (error) {
+    if ((error as { code?: string }).code === '23503') {
+      return NextResponse.json({error: 'Listing has linked records or redirects.'}, {status: 409});
+    }
+    throw error;
+  }
   if (!deleted) return NextResponse.json({ error: 'Not found' }, { status: 404 });
   return NextResponse.json({ success: true });
 }

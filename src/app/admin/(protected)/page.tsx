@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
+import { PossibleDuplicates } from "@/components/PossibleDuplicates";
 import type { Contractor, Review } from "@/lib/types";
 import { OWNERSHIP_LABELS } from "@/lib/types";
 
@@ -25,8 +26,9 @@ export default function AdminDashboard() {
 
   const handleDelete = async (id: string) => {
     if (!confirm("Delete this contractor? This cannot be undone.")) return;
-    await fetch(`/api/contractors/${id}`, { method: "DELETE" });
-    setContractors(prev => prev.filter(c => c.id !== id));
+    const res = await fetch(`/api/contractors/${id}`, { method: "DELETE" });
+    if (!res.ok) return alert("Could not delete this listing. Check for redirects or linked records.");
+    window.location.reload();
   };
 
   if (loading) {
@@ -68,6 +70,7 @@ export default function AdminDashboard() {
         </div>
       </div>
 
+      <PossibleDuplicates />
       {/* Contractors table */}
       <div className="bg-white rounded-xl shadow-sm border overflow-hidden">
         <div className="overflow-x-auto">
