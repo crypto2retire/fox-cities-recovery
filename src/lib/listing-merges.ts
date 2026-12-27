@@ -23,12 +23,26 @@ export async function duplicateReport() {
       }
     }
   }
-  const redirects = await query<{old_id:string; target_id:string}>(
-    'SELECT old_id,target_id FROM listing_redirects ORDER BY merged_at DESC LIMIT 10'
-  );
+  const history = await query<{
+    id: string; old_id: string; kept_id: string; retired_name: string; kept_name: string;
+    merged_at: string; undone_at: string | null; review_count: number; location_count: number;
+    blocked: string | null; target_id: string | null;
+  }>(`SELECT h.id::text,h.old_id,h.kept_id,h.retired->>'name' retired_name,
+      h.kept_before->>'name' kept_name,h.merged_at,h.undone_at,
+      cardinality(h.review_ids) review_count,cardinality(h.location_ids) location_count,
+      r.target_id,
+      CASE WHEN h.undone_at IS NOT NULL THEN NULL
+        WHEN h.kept_after IS NULL THEN 'Incomplete historical data. Manual review required.'
+        WHEN r.target_id IS DISTINCT FROM h.kept_id OR EXISTS (
+          SELECT FROM listing_merge_history n WHERE n.id>h.id AND n.undone_at IS NULL
+            AND h.kept_id IN (n.kept_id,n.old_id)
+        ) THEN 'Undo the newer merge involving this listing first.'
+      END blocked
+    FROM listing_merge_history h LEFT JOIN listing_redirects r ON r.old_id=h.old_id
+    ORDER BY h.id DESC`);
   return {
     listings: rows.map(row => ({ ...rowToContractor(row), version: row.version })),
-    pairs, redirects,
+    pairs, history,
   };
 }
 
@@ -85,6 +99,11 @@ export async function decidePair(input: ReviewAction) {
     await client.query(`INSERT INTO listing_redirects(old_id,target_id,retired,kept_before)
       SELECT b.id,a.id,to_jsonb(b),to_jsonb(a) FROM contractors a, contractors b
       WHERE a.id=$1 AND b.id=$2`, args);
+    await client.query(`INSERT INTO listing_merge_history
+        (old_id,kept_id,retired,kept_before,prior_aliases,merged_at)
+      SELECT old_id,target_id,retired,kept_before,
+        ARRAY(SELECT old_id FROM listing_redirects WHERE target_id=$1),merged_at
+      FROM listing_redirects WHERE old_id=$1`, [retire]);
     await client.query('UPDATE listing_redirects SET target_id=$1 WHERE target_id=$2', args);
     await client.query(`
       UPDATE contractors a SET
@@ -106,8 +125,68 @@ export async function decidePair(input: ReviewAction) {
         review_count=CASE WHEN a.rating IS NULL THEN b.review_count ELSE a.review_count END,
         updated_at=now()
       FROM contractors b WHERE a.id=$1 AND b.id=$2`, args);
-    await client.query('UPDATE reviews SET contractor_id=$1 WHERE contractor_id=$2', args);
-    await client.query('UPDATE business_locations SET contractor_id=$1 WHERE contractor_id=$2', args);
+    await client.query(`WITH moved_reviews AS (
+        UPDATE reviews SET contractor_id=$1 WHERE contractor_id=$2 RETURNING id
+      ), moved_locations AS (
+        UPDATE business_locations SET contractor_id=$1 WHERE contractor_id=$2 RETURNING id
+      )
+      UPDATE listing_merge_history SET kept_after=(SELECT to_jsonb(c) FROM contractors c WHERE id=$1),
+        review_ids=ARRAY(SELECT id FROM moved_reviews),location_ids=ARRAY(SELECT id FROM moved_locations)
+      WHERE old_id=$2 AND undone_at IS NULL`, args);
     await client.query('DELETE FROM contractors WHERE id=$1', [retire]);
+  });
+}
+
+// Only undo fields the merge touched. Preserve subsequent edits to the survivor.
+// These column names are fixed here and never supplied by the request.
+const mergeFields = [
+  'phone','email','website','address','city','state','year_established','description',
+  'logo','facebook_url','instagram_url','services','rating','review_count',
+  'content_themes','strengths','weaknesses','last_scanned','scan_source',
+];
+
+export async function undoMerge(id: string) {
+  if (typeof id !== 'string' || !/^[1-9]\d{0,18}$/.test(id)) throw new ReviewConflict('Invalid merge.');
+  return withTransaction(async client => {
+    await lockDirectory(client);
+    const { rows: [event] } = await client.query<{
+      old_id:string; kept_id:string; prior_aliases:string[]; review_ids:string[]; location_ids:string[];
+    }>(`SELECT old_id,kept_id,prior_aliases,review_ids,location_ids
+      FROM listing_merge_history h WHERE id=$1 AND undone_at IS NULL AND kept_after IS NOT NULL
+      AND NOT EXISTS (SELECT FROM listing_merge_history n WHERE n.id>h.id AND n.undone_at IS NULL
+        AND h.kept_id IN (n.kept_id,n.old_id)) FOR UPDATE`, [id]);
+    if (!event) throw new ReviewConflict('Refresh merge history. Undo the latest related merge first.');
+    const {old_id: old, kept_id: kept} = event;
+    const target = await client.query(`SELECT c.id FROM contractors c JOIN listing_redirects r
+      ON r.target_id=c.id WHERE r.old_id=$1 AND c.id=$2 FOR UPDATE`, [old,kept]);
+    if (!target.rowCount) throw new ReviewConflict('The redirect has changed. Refresh merge history.');
+
+    const restored = await client.query(`INSERT INTO contractors
+      SELECT (jsonb_populate_record(NULL::contractors,retired)).*
+      FROM listing_merge_history WHERE id=$1 ON CONFLICT (id) DO NOTHING`, [id]);
+    if (!restored.rowCount) throw new ReviewConflict('The original URL is already in use.');
+
+    const assignments = mergeFields.map(field => {
+      const check = field === 'rating' || field === 'review_count'
+        ? '(c.rating,c.review_count) IS NOT DISTINCT FROM (after_row.rating,after_row.review_count)'
+        : `c.${field} IS NOT DISTINCT FROM after_row.${field}`;
+      return `${field}=CASE WHEN ${check} THEN before_row.${field} ELSE c.${field} END`;
+    });
+    await client.query(`UPDATE contractors c SET ${assignments.join(',')},updated_at=now()
+      FROM listing_merge_history h,
+        LATERAL jsonb_populate_record(NULL::contractors,h.kept_before) before_row,
+        LATERAL jsonb_populate_record(NULL::contractors,h.kept_after) after_row
+      WHERE h.id=$1 AND c.id=h.kept_id`, [id]);
+
+    for (const [table,ids] of [['reviews',event.review_ids],['business_locations',event.location_ids]] as const) {
+      const moved = await client.query(`UPDATE ${table} SET contractor_id=$1
+        WHERE contractor_id=$2 AND id=ANY($3::text[])`, [old,kept,ids]);
+      if (moved.rowCount !== ids.length) throw new ReviewConflict('Linked records changed. Nothing was restored.');
+    }
+    const aliases = await client.query(`UPDATE listing_redirects SET target_id=$1
+      WHERE target_id=$2 AND old_id=ANY($3::text[])`, [old,kept,event.prior_aliases]);
+    if (aliases.rowCount !== event.prior_aliases.length) throw new ReviewConflict('A related redirect changed. Nothing was restored.');
+    await client.query('DELETE FROM listing_redirects WHERE old_id=$1', [old]);
+    await client.query('UPDATE listing_merge_history SET undone_at=now() WHERE id=$1', [id]);
   });
 }

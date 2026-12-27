@@ -12,6 +12,7 @@ export function PossibleDuplicates() {
   const [keep, setKeep] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [undoId, setUndoId] = useState('');
 
   useEffect(() => {
     fetch(endpoint, {cache: 'no-store'}).then(res => {
@@ -36,14 +37,20 @@ export function PossibleDuplicates() {
     const [a,b] = action === 'merge' ? [selected, other] : pair;
     if (!a || !b || !ready || busy) return;
     if (action === 'merge' && !confirm(
-      `Merge “${b.name}” into “${a.name}”?\n\n/contractors/${b.id} will permanently redirect to /contractors/${a.id}. This cannot be undone from the dashboard.`
+      `Merge “${b.name}” into “${a.name}”?\n\n/contractors/${b.id} will redirect to /contractors/${a.id}. You can undo this in Merge history.`
     )) return;
+    setUndoId('');
+    await submit({action, keep:a.id, retire:b.id, keepVersion:a.version, retireVersion:b.version});
+  }
+
+  async function submit(body: ReviewAction | {action:'undo'; id:string}) {
+    if (busy) return;
     setBusy(true);
     setError('');
     try {
       const res = await fetch(endpoint, {
         method: 'POST', headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({action, keep:a.id, retire:b.id, keepVersion:a.version, retireVersion:b.version}),
+        body: JSON.stringify(body),
       });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
@@ -59,7 +66,8 @@ export function PossibleDuplicates() {
   }
 
   return (
-    <section className="mb-6 rounded-xl border border-slate-200 bg-white p-5 text-sm shadow-sm" aria-labelledby="duplicates-heading">
+    <>
+    <section className="mb-4 rounded-xl border border-slate-200 bg-white p-5 text-sm shadow-sm" aria-labelledby="duplicates-heading">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 id="duplicates-heading" className="text-lg font-bold">Possible duplicates
           {report && <span className="ml-2 rounded-full bg-brand-50 px-2 py-1 text-sm text-brand-700">{report.pairs.length}</span>}
@@ -117,13 +125,48 @@ export function PossibleDuplicates() {
           </div>
         </>}
       </fieldset>}
-      {error && <p role="alert" className="mt-3 font-medium text-red-800">{error}</p>}
-      {!!report?.redirects.length && <details className="mt-4">
-        <summary className="cursor-pointer font-semibold">Recent redirects</summary>
-        {report.redirects.map(r => <p key={r.old_id} className="mt-2 break-all">
-          <a className="underline" href={'/contractors/'+encodeURIComponent(r.old_id)}>{r.old_id}</a> → <a className="underline" href={'/contractors/'+encodeURIComponent(r.target_id)}>{r.target_id}</a>
-        </p>)}
-      </details>}
+      {error && !undoId && <p role="alert" className="mt-3 font-medium text-red-800">{error}</p>}
     </section>
+    {report && <section aria-labelledby="history-title" className="mb-6 rounded-xl border border-slate-200 bg-white p-5 text-sm shadow-sm">
+      <h2 id="history-title" className="text-lg font-bold">Merge history</h2>
+      {!report.history.length && <p className="mt-1 text-muted">No listings have been merged.</p>}
+      <div className="max-h-[32rem] overflow-auto">
+        {report.history.map(h => (
+          <article key={h.id} className="mt-3 border-t border-slate-200 pt-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-muted">{new Date(h.merged_at).toLocaleString()}</p>
+              {h.undone_at
+                ? <span className="rounded bg-green-50 px-2 py-1 font-semibold text-green-800">Restored {new Date(h.undone_at).toLocaleString()}</span>
+                : <button className="rounded-lg border border-brand-600 px-3 py-2 font-semibold text-brand-700 disabled:opacity-50"
+                    disabled={busy || !!h.blocked || undoId === h.id}
+                    onClick={() => {setUndoId(h.id); setError('');}}>Undo merge</button>}
+            </div>
+            <div className="mt-2 grid gap-3 sm:grid-cols-2">
+              {[[h.old_id,h.retired_name,'Retired'],[h.kept_id,h.kept_name,'Kept']].map(([id,name,label]) => (
+                <div key={id} className="min-w-0">
+                  <p className="text-xs font-medium uppercase tracking-wide text-muted">{label} at merge</p>
+                  <p className="font-semibold">{name}</p>
+                  <a className="break-all text-brand-700 underline" href={'/contractors/'+encodeURIComponent(id)} target="_blank" rel="noopener noreferrer">/contractors/{id}</a>
+                </div>
+              ))}
+            </div>
+            {h.blocked && <p className="mt-2 text-amber-900">{h.blocked}</p>}
+            {undoId === h.id && <div className="mt-3 rounded-lg bg-amber-50 p-3 text-amber-950">
+              <p className="font-bold">Restore both listings and remove this redirect?</p>
+              <p className="mt-1">Each original URL will open its own profile. Later edits to the kept listing stay in place.</p>
+              <p className="mt-1">{h.review_count} directory reviews and {h.location_count} service locations will move back to the retired listing.</p>
+              {error && <p role="alert" className="my-2 font-medium text-red-800">{error}</p>}
+              <div className="mt-3 flex flex-wrap gap-2">
+                <button className="rounded-lg bg-navy-800 px-4 py-2 font-semibold text-white" disabled={busy}
+                  onClick={() => submit({action:'undo',id:h.id})}>{busy ? 'Restoring…' : 'Restore both listings'}</button>
+                <button className="rounded-lg border border-slate-400 px-4 py-2" disabled={busy}
+                  onClick={() => {setUndoId('');setError('');}}>Cancel</button>
+              </div>
+            </div>}
+          </article>
+        ))}
+      </div>
+    </section>}
+    </>
   );
 }

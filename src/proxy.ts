@@ -15,5 +15,8 @@ export async function proxy(request: NextRequest) {
   if (!match) return NextResponse.next();
   const url = request.nextUrl.clone();
   url.pathname = '/contractors/' + encodeURIComponent(match.target_id);
-  return NextResponse.redirect(url, 308);
+  const response = NextResponse.redirect(url, 308);
+  // Clients must check again in case an administrator reverses the merge.
+  response.headers.set('Cache-Control', 'private, no-store');
+  return response;
 }

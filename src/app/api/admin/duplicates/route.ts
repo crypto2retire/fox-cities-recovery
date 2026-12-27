@@ -1,5 +1,5 @@
 import { isAdminRequest } from '@/lib/auth';
-import { decidePair, duplicateReport, ReviewConflict } from '@/lib/listing-merges';
+import { decidePair, duplicateReport, ReviewConflict, undoMerge } from '@/lib/listing-merges';
 
 export const dynamic = 'force-dynamic';
 
@@ -15,7 +15,8 @@ export async function POST(request: Request) {
   const body = await request.json().catch(() => null);
   if (!body || typeof body !== 'object') return new Response(null, {status: 400});
   try {
-    await decidePair(body);
+    if (body.action === 'undo') await undoMerge(body.id);
+    else await decidePair(body);
     return Response.json({ ok: true });
   } catch (err) {
     if (err instanceof ReviewConflict) return Response.json({error: err.message}, {status: 409});

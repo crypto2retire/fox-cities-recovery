@@ -69,8 +69,42 @@ async function main() {
       }
       assert.equal((await fetch(origin+'/contractors/'+last,{redirect:'manual'})).status,200);
     }
-    console.log('Listing merge checks passed. HTTP redirect checks:', Boolean(origin));
+    const history = async () => (await duplicateReport()).history.filter(h => ids.includes(h.old_id));
+    const undo = (id:string) => POST(new Request(api,{method:'POST',headers,body:JSON.stringify({action:'undo',id})}));
+    const [latest,earlier] = await history();
+    assert.equal(latest.old_id,keep);
+    assert(earlier.blocked);
+    assert.equal((await undo(earlier.id)).status,409);
+    assert.equal((await undo(latest.id)).status,200);
+    assert.equal((await history())[1].target_id,keep);
+    assert.equal((await history())[1].blocked,null);
+    await pool.query("UPDATE contractors SET phone='920-555-0195' WHERE id=$1",[keep]);
+    await pool.query("INSERT INTO reviews(id,contractor_id,author_name,rating) VALUES ($1,$1,'Later',4)",[keep]);
+    await pool.query("UPDATE business_locations SET contractor_id=$1 WHERE id=$2",[last,old]);
+    assert.equal((await undo(earlier.id)).status,409);
+    assert.equal((await pool.query('SELECT FROM contractors WHERE id=$1',[old])).rowCount,0);
+    await pool.query("UPDATE business_locations SET contractor_id=$1 WHERE id=$2",[keep,old]);
+    const concurrent = await Promise.all([undo(earlier.id),undo(earlier.id)]);
+    assert.deepEqual(concurrent.map(r=>r.status).sort(),[200,409]);
+    assert((await history()).every(h=>h.undone_at));
+    const profiles = (await duplicateReport()).listings;
+    assert.equal(profiles.find(c=>c.id===keep)?.phone,'920-555-0195');
+    assert.equal(profiles.find(c=>c.id===keep)?.website,'');
+    assert.deepEqual(profiles.find(c=>c.id===keep)?.services,['Roofing']);
+    assert.equal(profiles.find(c=>c.id===old)?.reviewCount,31);
+    assert.equal((await pool.query('SELECT FROM reviews WHERE id=$1 AND contractor_id=$1',[keep])).rowCount,1);
+    for (const table of ['reviews','business_locations']) {
+      assert.equal((await pool.query('SELECT FROM '+table+' WHERE id=$1 AND contractor_id=$1',[old])).rowCount,1);
+    }
+    if (origin) {
+      for (const id of ids) assert.equal((await fetch(origin+'/contractors/'+id,{redirect:'manual'})).status,200);
+    }
+    await decidePair(await decision(keep,old));
+    assert.equal((await undo(earlier.id)).status,409);
+    assert.equal((await undo((await history())[0].id)).status,200);
+    console.log('Merge, undo and re-merge checks passed. HTTP redirect checks:', Boolean(origin));
   } finally {
+    await pool.query('DELETE FROM listing_merge_history WHERE old_id=ANY($1)',[ids]);
     await pool.query('DELETE FROM listing_redirects WHERE old_id=ANY($1)',[ids]);
     await pool.query('DELETE FROM contractors WHERE id=ANY($1)',[ids]);
     await pool.end();

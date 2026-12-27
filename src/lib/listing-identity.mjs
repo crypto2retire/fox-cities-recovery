@@ -50,9 +50,6 @@ export function duplicateReason(a, b) {
   if (b.aliases?.includes(a.id)) return 'retired listing URL';
   if (company(a.name) && b.former_names?.some(name => company(name) === company(a.name))) return 'former business name';
   if (a.id && a.id === b.id) return 'listing URL';
-  if (a.id === 'cr-fochs-electrical-contractors-fox-crossing-wi' && b.id === 'cr-fochs-electrical') {
-    return 'retired listing URL';
-  }
   if (phone(a.phone) && phone(a.phone) === phone(b.phone)) return 'phone number';
   if (clean(a.email).includes('@') && clean(a.email) === clean(b.email)) return 'email';
   for (const field of ['facebook_url', 'instagram_url']) {
